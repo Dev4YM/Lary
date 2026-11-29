@@ -271,8 +271,8 @@ fn rail_info(s: &Session) -> RailInfo {
             if matches!(t.kind, ToolKind::Think | ToolKind::Todo) {
                 continue;
             }
-            let title = t.title.clone().unwrap_or_else(|| t.describe());
-            recent.push((lary_core::lsf::first_line(&title), t.is_active(), t.is_error || t.status == ToolStatus::Failed));
+            // Worded as the transcript words it.
+            recent.push((super::transcript::step_label(t, &s.messages), t.is_active(), t.is_error || t.status == ToolStatus::Failed));
             if recent.len() == 5 {
                 break 'outer;
             }
@@ -291,7 +291,8 @@ fn rail_info(s: &Session) -> RailInfo {
         .collect();
     let tasks = lary_core::lsf::active_tasks(&s.messages)
         .into_iter()
-        .map(|t| (t.agent_name.clone().or_else(|| t.title.clone()).unwrap_or_else(|| t.describe()), t.is_subagent()))
+        // By what it does ("Echo test"), not its type ("general-purpose").
+        .map(|t| (t.task_label().or_else(|| t.agent_name.clone()).or_else(|| t.title.clone()).unwrap_or_else(|| t.describe()), t.is_subagent()))
         .collect();
     RailInfo {
         agent: s.agent.clone(),

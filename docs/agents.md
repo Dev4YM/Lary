@@ -131,6 +131,28 @@ Code reported in that account's latest chat, with how long ago.
 Stopping one of Claude Code's background commands ends what it started
 too (an emulator, a server), and the chat no longer waits on it.
 
+## What each agent reports, as Lary reads it
+
+- **Claude Code:** a subagent given more to do after it finished
+  (SendMessage) runs anew under the same task: its row runs again, its new
+  work lands in its tab, and late reports from an earlier run change
+  nothing. A long MCP call that goes on in the background stays running
+  until its result is in.
+- **Codex:** subagents (`spawn_agent`) run on threads of their own; their
+  messages, tools and context go under the call that started them, never
+  into the chat. A follow-up to one runs it again. Codex's warnings, a
+  turn moved to another model (and why), sleeps, generated images, its
+  own tools and code reviews show in the chat. When a sandboxed command
+  asks to reach a host, the card also offers Codex's lasting rule for it
+  (always allow, or always block, that host).
+- **Cursor:** its questions and plans come as Lary's own cards (a plan to
+  build or send back), its to-dos as the chat's to-dos, and subagents in
+  sessions of their own go under the call that started them. Cursor
+  marks every finished step "completed", so Lary reads how it went from
+  what the step returned (failed, turned down, or still running in the
+  background). A failure Cursor sends as the reply's last words ("Add a
+  payment method to continue", "Error: …") shows as an error.
+
 ## Models
 
 Lary reads each agent's own model list and defaults (Claude Code's model

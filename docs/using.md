@@ -93,6 +93,12 @@ onto the chat area:
   agent's reply is done and only its background work runs, the agent is
   free: the box sends (not stops), and a message goes straight in and
   shows in the chat at once, whatever Settings say for a busy agent.
+  A subagent that finished and is given more to do (Claude Code's
+  SendMessage, Codex's follow-ups) runs again in its own row and tab, and
+  the message to it names it ("Messaged Echo test"). Codex's and Cursor's
+  subagents show their work the same way, under the call that started
+  them; nothing a subagent says or uses goes into the chat's own reply or
+  context.
 - **Requests from the agent** (approve a command, answer a question, accept
   a plan) wait for you just above the input, once: not in the chat. An
   answered question stays in the chat as one line with what you picked.

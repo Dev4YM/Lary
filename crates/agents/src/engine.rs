@@ -28,6 +28,9 @@ pub struct TurnRecorder {
     asked: Option<String>,
     /// The model id the agent reported running (not a display name).
     ran: Option<String>,
+    /// Finished calls that ran again in this turn, earlier turns' included
+    /// (a subagent messaged once more): closed with the turn like its own.
+    revived: Vec<String>,
 }
 
 /// Whether the model an agent reported is the one asked for: the same id,
@@ -74,6 +77,7 @@ impl TurnRecorder {
             reasoning_break: false,
             asked: None,
             ran: None,
+            revived: Vec::new(),
         }
     }
 
@@ -213,14 +217,20 @@ impl TurnRecorder {
             AgentEvent::ToolUpdate { id, status, output, diffs, is_error, title } => {
                 // Usually in this turn; background tasks can finish turns later.
                 if let Some(t) = self.find_tool(session, id) {
+                    let was_active = t.is_active();
                     update_tool(t, *status, output.as_deref(), diffs, *is_error, title.as_deref());
+                    // A finished call running again (a subagent messaged
+                    // after it finished): this turn ends it, wherever it is.
+                    if !was_active && t.is_active() && !self.revived.contains(id) {
+                        self.revived.push(id.clone());
+                    }
                 }
                 session.touch();
                 true
             }
-            AgentEvent::ToolMeta { id, duration_ms, background, agent_name } => {
+            AgentEvent::ToolMeta { id, duration_ms, background, agent_name, task_id } => {
                 if let Some(t) = self.find_tool(session, id) {
-                    apply_meta(t, *duration_ms, *background, agent_name.as_deref());
+                    apply_meta(t, *duration_ms, *background, agent_name.as_deref(), task_id.as_deref());
                 }
                 false
             }
@@ -334,6 +344,16 @@ impl TurnRecorder {
             stamp_active(&mut session.messages[base..]);
             close_active_tools(&mut session.messages[base..], end);
         }
+        for id in std::mem::take(&mut self.revived) {
+            if let Some(t) = find_tool_deep_mut(&mut session.messages, &id) {
+                stamp_active(&mut t.subagent);
+                close_active_tools(&mut t.subagent, end);
+                if t.is_active() {
+                    t.stamp_duration();
+                    t.status = end;
+                }
+            }
+        }
         // Drop an empty assistant shell.
         if let Some(i) = self.msg_index {
             if session.messages.get(i).map(|m| m.parts.is_empty()).unwrap_or(false) {
@@ -415,6 +435,14 @@ fn stamp_active(messages: &mut [Message]) {
 
 fn update_tool(t: &mut ToolCall, status: Option<ToolStatus>, output: Option<&str>, diffs: &[FileDiff], is_error: bool, title: Option<&str>) {
     if let Some(s) = status {
+        // Running again after it finished: its time goes on from where it
+        // stopped (so the row counts the work, not the wait between).
+        if !t.is_active() && matches!(s, ToolStatus::Running | ToolStatus::Pending) {
+            if let Some(d) = t.duration_ms.take() {
+                t.started_at = Some(Utc::now() - chrono::Duration::milliseconds(d as i64));
+            }
+            t.is_error = false;
+        }
         t.status = s;
     }
     if let Some(o) = output {
@@ -440,9 +468,12 @@ fn update_tool(t: &mut ToolCall, status: Option<ToolStatus>, output: Option<&str
     }
 }
 
-fn apply_meta(t: &mut ToolCall, duration_ms: Option<u64>, background: Option<bool>, agent_name: Option<&str>) {
+fn apply_meta(t: &mut ToolCall, duration_ms: Option<u64>, background: Option<bool>, agent_name: Option<&str>, task_id: Option<&str>) {
     if duration_ms.is_some() {
         t.duration_ms = duration_ms;
+    }
+    if let Some(id) = task_id.filter(|i| !i.is_empty()) {
+        t.task_id = Some(id.to_string());
     }
     if let Some(b) = background {
         t.background = b;
@@ -474,9 +505,9 @@ fn apply_nested(tool: &mut ToolCall, event: &AgentEvent, agent: &AgentKind, dept
             }
             return;
         }
-        AgentEvent::ToolMeta { id, duration_ms, background, agent_name } => {
+        AgentEvent::ToolMeta { id, duration_ms, background, agent_name, task_id } => {
             if let Some(t) = find_tool_deep_mut(msgs, id) {
-                apply_meta(t, *duration_ms, *background, agent_name.as_deref());
+                apply_meta(t, *duration_ms, *background, agent_name.as_deref(), task_id.as_deref());
             }
             return;
         }
@@ -607,7 +638,7 @@ mod tests {
         let bg = ToolCall::new("b1", "Bash", serde_json::json!({"command": "npm run dev", "run_in_background": true}));
         rec.apply(&mut s, &AgentEvent::ToolStart { tool: bg });
         rec.apply(&mut s, &AgentEvent::ToolUpdate { id: "b1".into(), status: Some(ToolStatus::Running), output: Some("Command running in background with ID: x1".into()), diffs: vec![], is_error: false, title: None });
-        rec.apply(&mut s, &AgentEvent::ToolMeta { id: "task1".into(), duration_ms: Some(4200), background: None, agent_name: None });
+        rec.apply(&mut s, &AgentEvent::ToolMeta { id: "task1".into(), duration_ms: Some(4200), background: None, agent_name: None, task_id: None });
 
         let task = s.messages.last().unwrap().tool_calls().find(|t| t.id == "task1").unwrap().clone();
         assert_eq!(task.duration_ms, Some(4200));

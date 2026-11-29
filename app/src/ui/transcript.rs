@@ -1414,8 +1414,16 @@ fn verb_target(t: &ToolCall) -> (&'static str, String) {
         "EnterPlanMode" => Some(("Entered plan mode", String::new())),
         "Skill" => Some((pick("Using skill", "Used skill"), arg(&["skill", "name", "command"]))),
         "SlashCommand" => Some((pick("Running", "Ran"), arg(&["command"]))),
-        "ToolSearch" => Some((pick("Loading tools", "Loaded tools"), arg(&["query"]))),
+        // "select:A,B" names the tools loaded; anything else is a search.
+        "ToolSearch" => Some((pick("Loading tools", "Loaded tools"), {
+            let q = arg(&["query"]);
+            q.strip_prefix("select:").map(|l| l.split(',').map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ")).unwrap_or(q)
+        })),
         "SendMessage" => Some((pick("Messaging", "Messaged"), arg(&["to", "recipient"]))),
+        // Codex giving one of its subagents more to do.
+        "send_input" if t.input.get("description").is_some() => Some((pick("Messaging", "Messaged"), arg(&["description", "to"]))),
+        "sleep" => Some((pick("Waiting", "Waited"), t.input.get("duration_ms").and_then(|d| d.as_u64()).map(|ms| format!("{}s", (ms + 500) / 1000)).unwrap_or_default())),
+        "image_generation" => Some((pick("Generating image", "Generated image"), arg(&["prompt"]))),
         "SendUserFile" => Some((pick("Sending", "Sent"), t.input.get("files").and_then(|f| f.as_array()).map(|a| format!("{} file{}", a.len(), if a.len() == 1 { "" } else { "s" })).unwrap_or_default())),
         "PushNotification" => Some((pick("Notifying", "Notified"), arg(&["message"]))),
         "BashOutput" | "TaskOutput" | "AgentOutputTool" => Some((pick("Checking output", "Checked output"), arg(&["bash_id", "task_id", "shell_id", "agentId"]))),
@@ -1703,10 +1711,41 @@ fn intent(t: &ToolCall) -> &'static str {
     }
 }
 
+/// A call that names background work by the agent's id for it (a message
+/// to a subagent, stopping or reading a command): that work's own
+/// description, from the call in `messages` that started it.
+pub fn task_target(tool: &ToolCall, messages: &[lary_core::Message]) -> Option<String> {
+    let keys: &[&str] = match tool.name.as_str() {
+        "SendMessage" => &["to", "recipient"],
+        "KillShell" | "KillBash" | "TaskStop" => &["task_id", "shell_id", "bash_id"],
+        "BashOutput" | "TaskOutput" | "AgentOutputTool" => &["task_id", "bash_id", "shell_id", "agentId"],
+        _ => return None,
+    };
+    let id = keys.iter().find_map(|k| tool.input.get(*k).and_then(|v| v.as_str()))?;
+    lary_core::lsf::find_task(messages, id).and_then(|t| t.task_label())
+}
+
+/// A step in one line, as the transcript words it ("Messaged Echo test",
+/// "Ran npm test"), for lists of steps elsewhere.
+pub fn step_label(t: &ToolCall, messages: &[lary_core::Message]) -> String {
+    let (verb, target) = verb_target(t);
+    let target = task_target(t, messages).unwrap_or(target);
+    let target = lary_core::lsf::first_line(&target).trim().to_string();
+    if target.is_empty() {
+        verb.to_string()
+    } else {
+        format!("{verb} {target}")
+    }
+}
+
 #[component]
 fn Step(tool: ToolCall) -> Element {
     let mut open = use_card_open(Some(tool.id.clone()));
+    let app = use_app();
     let (verb, target) = verb_target(&tool);
+    // The chat this step is in (its own transcript or a subagent's tab).
+    let chat = try_consume_context::<CardKeep>().and_then(|k| k.0.split('/').next().map(String::from));
+    let target = chat.and_then(|c| app.peek_session(&c, |s| task_target(&tool, &s.messages)).flatten()).unwrap_or(target);
     let failed = tool.is_error || tool.status == ToolStatus::Failed;
     let has_output = tool.output.as_ref().map(|o| !o.trim().is_empty()).unwrap_or(false);
     // MCP and unfamiliar tools also show what they were called with.

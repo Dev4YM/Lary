@@ -147,6 +147,20 @@ pub struct CodexLive {
     pub initialized: bool,
     last_error: Option<String>,
     failed_servers: HashSet<String>,
+    /// The subagents' own threads (Codex streams them on this connection
+    /// too), by thread id: their work goes under their row, never the chat.
+    children: HashMap<String, Child>,
+    /// Raw reasoning text by item (models that send it, not summaries).
+    raw_reasoning: HashMap<String, Vec<String>>,
+    /// Warnings already shown.
+    warned: HashSet<String>,
+}
+
+/// A subagent Codex started: the row it shows as, and what it said last
+/// (the row's result when it finishes).
+struct Child {
+    row: String,
+    last: Option<String>,
 }
 
 /// How often streaming command output is redrawn.
@@ -196,6 +210,9 @@ impl CodexLive {
             initialized: false,
             last_error: None,
             failed_servers: HashSet::new(),
+            children: HashMap::new(),
+            raw_reasoning: HashMap::new(),
+            warned: HashSet::new(),
         };
         live.first = input(&prompt, &req.attachments);
         let version = env!("CARGO_PKG_VERSION");
@@ -340,7 +357,13 @@ impl CodexLive {
         let (kind, extra) = match method {
             "item/commandExecution/requestApproval" => {
                 let command = s(p, "command").map(unwrap_shell).unwrap_or_default();
-                req.title = if command.is_empty() { "Run a command".into() } else { command };
+                req.title = match (s(p, "kind"), command.is_empty()) {
+                    // Typing into a command that's already running.
+                    (Some("writeStdin"), true) => "Send input to a running command".into(),
+                    (Some("writeStdin"), false) => format!("Send input to {command}"),
+                    (_, true) => "Run a command".into(),
+                    (_, false) => command,
+                };
                 let net = p["networkApprovalContext"].as_object().map(|n| format!("Network access to {}", n.get("host").and_then(|h| h.as_str()).unwrap_or("a host")));
                 let cwd = s(p, "cwd").filter(|c| !same_path(c, &self.cwd)).map(|c| format!("In {c}"));
                 req.detail = [s(p, "reason").map(String::from), net, cwd].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
@@ -354,8 +377,24 @@ impl CodexLive {
                     req.options.push(opt("rule", &format!("Always allow `{short}{more}`"), "allow_always"));
                 }
                 req.options.push(opt("session", "Allow for this session", "allow_always"));
+                // A host the command reaches: a lasting rule for it, as Codex
+                // proposes (allow from now on, or block).
+                let nets: Vec<Value> = p["proposedNetworkPolicyAmendments"].as_array().cloned().unwrap_or_default();
+                let net_opt = |i: usize, a: &Value, action: &str| {
+                    let host = s(a, "host").unwrap_or("this host");
+                    match action {
+                        "allow" => opt(&format!("net-{i}"), &format!("Always allow {host}"), "allow_always"),
+                        _ => opt(&format!("net-{i}"), &format!("Always block {host}"), "reject_always"),
+                    }
+                };
+                for (i, a) in nets.iter().enumerate().filter(|(_, a)| s(a, "action") == Some("allow")) {
+                    req.options.push(net_opt(i, a, "allow"));
+                }
                 req.options.push(opt("decline", "Deny", "reject_once"));
-                (AskKind::Command, rule)
+                for (i, a) in nets.iter().enumerate().filter(|(_, a)| s(a, "action") == Some("deny")) {
+                    req.options.push(net_opt(i, a, "deny"));
+                }
+                (AskKind::Command, json!({"rule": rule, "net": nets}))
             }
             "item/fileChange/requestApproval" => {
                 let changes = item.as_ref().and_then(|i| self.file_items.get(i)).map(|it| it["changes"].clone()).unwrap_or(Value::Null);
@@ -472,10 +511,15 @@ impl CodexLive {
         let mut allowed = !matches!(opt, None | Some("decline"));
         let result = match ask.kind {
             AskKind::Command => {
-                let d = match opt {
-                    Some("accept") => json!("accept"),
-                    Some("session") => json!("acceptForSession"),
-                    Some("rule") => json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ask.extra}}),
+                let net = opt.and_then(|o| o.strip_prefix("net-")).and_then(|i| i.parse::<usize>().ok()).and_then(|i| ask.extra["net"].get(i).cloned());
+                let d = match (opt, net) {
+                    (_, Some(a)) => {
+                        allowed = s(&a, "action") == Some("allow");
+                        json!({"applyNetworkPolicyAmendment": {"network_policy_amendment": a}})
+                    }
+                    (Some("accept"), _) => json!("accept"),
+                    (Some("session"), _) => json!("acceptForSession"),
+                    (Some("rule"), _) => json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ask.extra["rule"]}}),
                     _ => json!("decline"),
                 };
                 json!({"decision": d})
@@ -547,6 +591,20 @@ impl CodexLive {
     // ------------------------------------------------------- notifications
 
     fn on_notification(&mut self, method: &str, p: &Value, sink: &EventSink) {
+        // Another thread's (a subagent's own): under its row, never the
+        // chat's. What's shared (requests answered, servers, the plan's
+        // limits) stays the chat's.
+        let other = s(p, "threadId").filter(|t| self.thread.as_deref().is_some_and(|m| m != *t)).map(String::from);
+        if let Some(thread) = other {
+            if !matches!(method, "serverRequest/resolved" | "mcpServer/startupStatus/updated" | "account/rateLimits/updated") {
+                return self.on_child(&thread, method, p, sink);
+            }
+        }
+        self.on_note(method, p, sink);
+    }
+
+    /// A notification about the chat's own thread (or one shared by all).
+    fn on_note(&mut self, method: &str, p: &Value, sink: &EventSink) {
         match method {
             "item/started" | "item/completed" => self.on_item(method == "item/completed", &p["item"], sink),
             "item/agentMessage/delta" => {
@@ -571,6 +629,47 @@ impl CodexLive {
                 let text = parts.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
                 self.inner.stream_text(id, &text, true, sink);
             }
+            // The model's reasoning itself, from models that share it rather
+            // than a summary.
+            "item/reasoning/textDelta" => {
+                let Some(id) = s(p, "itemId") else { return };
+                let i = u(p, "contentIndex") as usize;
+                let parts = self.raw_reasoning.entry(id.to_string()).or_default();
+                if parts.len() <= i {
+                    parts.resize(i + 1, String::new());
+                }
+                parts[i].push_str(s(p, "delta").unwrap_or(""));
+                let text = parts.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join("\n\n");
+                self.inner.stream_text(&format!("{id}#raw"), &text, true, sink);
+            }
+            "item/mcpToolCall/progress" => {
+                if let (Some(id), Some(m)) = (s(p, "itemId"), s(p, "message").filter(|m| !m.trim().is_empty())) {
+                    sink.send(AgentEvent::ToolUpdate { id: id.to_string(), status: None, output: Some(m.to_string()), diffs: Vec::new(), is_error: false, title: None });
+                }
+            }
+            // Codex ran the turn on another model than the one asked for
+            // (the reply notes which; this says why).
+            "model/rerouted" => {
+                if let Some(to) = s(p, "toModel") {
+                    sink.send(AgentEvent::Model { model: to.to_string() });
+                }
+                let why = s(p, "reason").map(camel_words).map(|w| format!(": {w}")).unwrap_or_default();
+                sink.notice(format!("Codex moved this turn to another model{why}"));
+            }
+            "warning" | "guardianWarning" => {
+                if let Some(m) = s(p, "message") {
+                    self.warn(m.to_string(), sink);
+                }
+            }
+            "configWarning" | "deprecationNotice" => {
+                if let Some(sum) = s(p, "summary") {
+                    let text = match s(p, "details").filter(|d| !d.trim().is_empty()) {
+                        Some(d) => format!("{sum}: {d}"),
+                        None => sum.to_string(),
+                    };
+                    self.warn(text, sink);
+                }
+            }
             "item/commandExecution/outputDelta" => {
                 let Some(id) = s(p, "itemId") else { return };
                 let (acc, at) = self.outputs.entry(id.to_string()).or_default();
@@ -594,8 +693,7 @@ impl CodexLive {
                     self.base = Some(minus(&total, &last));
                 }
                 self.total = Some(total);
-                let context = u(&tu["last"], "inputTokens");
-                sink.send(AgentEvent::Usage { usage: Usage { context_tokens: Some(context), ..Default::default() } });
+                sink.send(AgentEvent::Usage { usage: context_usage(tu) });
             }
             "account/rateLimits/updated" => {
                 let rl = &p["rateLimits"];
@@ -670,6 +768,46 @@ impl CodexLive {
                 }
                 return;
             }
+            "subAgentActivity" => {
+                if completed {
+                    self.sub_agent(item, sink);
+                }
+                return;
+            }
+            // The agent waits a while (for something it started to get on).
+            "sleep" => {
+                let input = json!({"duration_ms": item["durationMs"]});
+                return self.row(id.clone(), completed, || tool_of_kind(id.clone(), "sleep", lary_core::ToolKind::Other, input), (ToolStatus::Completed, None), sink);
+            }
+            "imageGeneration" => {
+                let prompt = s(item, "revisedPrompt").unwrap_or("").to_string();
+                let failed = s(item, "status") == Some("failed") || !item["failure"].is_null();
+                let why = item["failure"].as_object().map(|f| {
+                    let kind = f.get("type").and_then(|t| t.as_str()).map(camel_words).unwrap_or_else(|| "failed".into());
+                    format!("Image generation {kind}")
+                });
+                if completed && !failed {
+                    if let Some(path) = s(item, "savedPath") {
+                        self.row(id.clone(), false, || tool_of_kind(id.clone(), "image_generation", lary_core::ToolKind::Other, json!({"prompt": prompt})), (ToolStatus::Running, None), sink);
+                        sink.send(AgentEvent::ToolImages { id: id.clone(), images: vec![Part::Image { mime: None, source: MediaSource::Path { path: path.to_string() } }] });
+                    }
+                }
+                let end = if failed { (ToolStatus::Failed, why) } else { (ToolStatus::Completed, Some(prompt.clone()).filter(|p| !p.is_empty())) };
+                return self.row(id.clone(), completed, || tool_of_kind(id.clone(), "image_generation", lary_core::ToolKind::Other, json!({"prompt": prompt})), end, sink);
+            }
+            "enteredReviewMode" => {
+                if completed {
+                    sink.notice(format!("Codex is reviewing {}", s(item, "review").unwrap_or("the changes")));
+                }
+                return;
+            }
+            // The review's findings: the reply.
+            "exitedReviewMode" => {
+                if let Some(text) = s(item, "review").filter(|r| completed && !r.trim().is_empty()) {
+                    sink.send(AgentEvent::Text { text: text.to_string() });
+                }
+                return;
+            }
             _ => {}
         }
         let Some(x) = exec_item(item) else { return };
@@ -683,6 +821,140 @@ impl CodexLive {
             }
         }
         self.inner.item(if completed { "item.completed" } else { "item.started" }, &x, sink);
+    }
+
+    /// A row for an item that only starts and ends (`make` builds it the
+    /// first time it shows): running while open, then `end`.
+    fn row(&mut self, id: String, completed: bool, make: impl FnOnce() -> lary_core::ToolCall, end: (ToolStatus, Option<String>), sink: &EventSink) {
+        let was_open = self.open.contains(&id);
+        if !completed {
+            if !was_open {
+                self.open.insert(id);
+                sink.send(AgentEvent::ToolStart { tool: make() });
+            }
+            return;
+        }
+        let (status, output) = end;
+        if self.open.remove(&id) {
+            sink.send(AgentEvent::ToolUpdate { id, status: Some(status), output, diffs: Vec::new(), is_error: status == ToolStatus::Failed, title: None });
+        } else {
+            let mut t = make();
+            t.status = status;
+            t.output = output;
+            t.is_error = status == ToolStatus::Failed;
+            sink.send(AgentEvent::ToolStart { tool: t });
+        }
+    }
+
+    /// A subagent's life as the chat's thread tells it: started (its row,
+    /// running on while the chat goes on), given more to do (running
+    /// again), finished or stopped.
+    fn sub_agent(&mut self, it: &Value, sink: &EventSink) {
+        let (Some(thread), Some(id)) = (s(it, "agentThreadId").map(String::from), s(it, "id").map(String::from)) else { return };
+        let name = s(it, "agentPath").and_then(|p| p.rsplit('/').find(|x| !x.is_empty())).unwrap_or("subagent").to_string();
+        match s(it, "kind").unwrap_or("") {
+            "started" => {
+                let mut input = json!({"description": name});
+                for (k, key) in [("model", "model"), ("reasoningEffort", "reasoning_effort")] {
+                    if let Some(v) = s(it, k) {
+                        input[key] = json!(v);
+                    }
+                }
+                let mut t = tool_of_kind(id.clone(), "spawn_agent", lary_core::ToolKind::Task, input);
+                t.background = true;
+                t.task_id = Some(thread.clone());
+                sink.send(AgentEvent::ToolStart { tool: t });
+                if let Some(m) = s(it, "model") {
+                    sink.send(AgentEvent::Subagent { parent_tool_id: id.clone(), inner: Box::new(AgentEvent::Model { model: m.to_string() }) });
+                }
+                self.inner.adopt_agent(&thread, &id);
+                self.children.insert(thread, Child { row: id, last: None });
+            }
+            "interacted" => {
+                let mut t = tool_of_kind(id, "send_input", lary_core::ToolKind::Other, json!({"to": thread, "description": name}));
+                t.status = ToolStatus::Completed;
+                sink.send(AgentEvent::ToolStart { tool: t });
+                if let Some(c) = self.children.get(&thread) {
+                    sink.send(AgentEvent::ToolUpdate { id: c.row.clone(), status: Some(ToolStatus::Running), output: None, diffs: Vec::new(), is_error: false, title: None });
+                }
+                self.inner.agent_again(&thread);
+            }
+            kind @ ("completed" | "interrupted") => {
+                let status = if kind == "completed" { ToolStatus::Completed } else { ToolStatus::Cancelled };
+                if let Some(c) = self.children.get(&thread) {
+                    sink.send(AgentEvent::ToolUpdate { id: c.row.clone(), status: Some(status), output: c.last.clone(), diffs: Vec::new(), is_error: false, title: None });
+                }
+                self.inner.agent_ended(&thread, status);
+            }
+            _ => {}
+        }
+    }
+
+    /// What a subagent's own thread streams: its messages, tools, reasoning
+    /// and context, recorded under its row. A thread that isn't one of this
+    /// chat's subagents is left out.
+    fn on_child(&mut self, thread: &str, method: &str, p: &Value, sink: &EventSink) {
+        let Some(row) = self.children.get(thread).map(|c| c.row.clone()) else {
+            sink.log(format!("codex: {method} from thread {thread}, not this chat's"));
+            return;
+        };
+        match method {
+            "item/started" | "item/completed" => {
+                let item = &p["item"];
+                let done = method == "item/completed";
+                if done && s(item, "type") == Some("agentMessage") {
+                    let text = s(item, "text").map(|t| lary_formats::codex::app_directives(t).0.trim().to_string()).filter(|t| !t.is_empty());
+                    if let (Some(c), Some(t)) = (self.children.get_mut(thread), text) {
+                        c.last = Some(t);
+                    }
+                }
+                // Its own plan isn't the chat's, and its task arrives as its
+                // first message.
+                if matches!(s(item, "type"), Some("plan" | "userMessage")) {
+                    return;
+                }
+                let item = item.clone();
+                self.nested(&row, sink, |me, sink| me.on_item(done, &item, sink));
+            }
+            "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" | "item/commandExecution/outputDelta" | "item/mcpToolCall/progress" | "model/rerouted" => {
+                let p = p.clone();
+                self.nested(&row, sink, |me, sink| me.on_note(method, &p, sink));
+            }
+            "thread/tokenUsage/updated" => {
+                sink.send(AgentEvent::Subagent { parent_tool_id: row, inner: Box::new(AgentEvent::Usage { usage: context_usage(&p["tokenUsage"]) }) });
+            }
+            "error" if p["willRetry"].as_bool() != Some(true) => {
+                let msg = error_message(s(&p["error"], "message").unwrap_or("Codex error"));
+                sink.send(AgentEvent::Subagent { parent_tool_id: row, inner: Box::new(AgentEvent::Notice { text: msg }) });
+            }
+            "turn/completed" if s(&p["turn"], "status") == Some("failed") => {
+                let msg = error_message(s(&p["turn"]["error"], "message").unwrap_or("The subagent's turn failed"));
+                sink.send(AgentEvent::Subagent { parent_tool_id: row, inner: Box::new(AgentEvent::Notice { text: msg }) });
+            }
+            _ => {}
+        }
+    }
+
+    /// Run `f` with what it sends recorded under the subagent row `row`.
+    fn nested(&mut self, row: &str, sink: &EventSink, f: impl FnOnce(&mut Self, &EventSink)) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let inner = EventSink::new(tx);
+        f(self, &inner);
+        drop(inner);
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                AgentEvent::Log { .. } => sink.send(e),
+                AgentEvent::Done { .. } | AgentEvent::Idle | AgentEvent::Waiting => {}
+                e => sink.send(AgentEvent::Subagent { parent_tool_id: row.to_string(), inner: Box::new(e) }),
+            }
+        }
+    }
+
+    /// A warning from Codex, shown once.
+    fn warn(&mut self, text: String, sink: &EventSink) {
+        if !text.trim().is_empty() && self.warned.insert(text.clone()) {
+            sink.notice(text);
+        }
     }
 
     /// The turn ended: what's still waiting starts the next one, a plan asks
@@ -859,7 +1131,9 @@ fn exec_item(it: &Value) -> Option<Value> {
     Some(match s(it, "type")? {
         "agentMessage" => json!({"type": "agent_message", "id": id, "text": it["text"]}),
         "reasoning" => {
-            let parts: Vec<&str> = it["summary"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !x.is_empty()).collect();
+            // The summary, or the reasoning itself where the model shares that.
+            let texts = |k: &str| -> Vec<String> { it[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().or_else(|| s(x, "text")).map(String::from)).filter(|x| !x.is_empty()).collect() };
+            let parts = Some(texts("summary")).filter(|p| !p.is_empty()).unwrap_or_else(|| texts("content"));
             json!({"type": "reasoning", "id": id, "text": parts.join("\n\n")})
         }
         "commandExecution" => json!({"type": "command_execution", "id": id, "command": it["command"], "aggregated_output": it["aggregatedOutput"], "exit_code": it["exitCode"], "status": status}),
@@ -873,6 +1147,14 @@ fn exec_item(it: &Value) -> Option<Value> {
             json!({"type": "file_change", "id": id, "changes": changes, "status": status})
         }
         "mcpToolCall" => json!({"type": "mcp_tool_call", "id": id, "server": it["server"], "tool": it["tool"], "arguments": it["arguments"], "result": it["result"], "error": it["error"], "status": status}),
+        // A tool of the app's or a plugin's own, shaped like an MCP call.
+        "dynamicToolCall" => {
+            let failed = it["success"].as_bool() == Some(false) || s(it, "status") == Some("failed");
+            let content: Vec<Value> = it["contentItems"].as_array().into_iter().flatten().filter_map(|c| s(c, "text").map(|t| json!({"type": "text", "text": t}))).collect();
+            let said = content.iter().filter_map(|c| s(c, "text")).collect::<Vec<_>>().join("\n");
+            let error = if failed { json!({"message": if said.trim().is_empty() { "Failed".to_string() } else { said }}) } else { Value::Null };
+            json!({"type": "mcp_tool_call", "id": id, "server": s(it, "namespace").unwrap_or("tool"), "tool": it["tool"], "arguments": it["arguments"], "result": {"content": content}, "error": error, "status": status})
+        }
         "webSearch" => json!({"type": "web_search", "id": id, "query": it["query"], "results": it["results"]}),
         "collabAgentToolCall" => {
             let states: serde_json::Map<String, Value> = it["agentsStates"]
@@ -899,6 +1181,17 @@ fn snake(s: &str) -> String {
         }
     }
     out
+}
+
+/// How full the context is (`thread/tokenUsage/updated`): the last call's
+/// prompt, in the model's window.
+fn context_usage(tu: &Value) -> Usage {
+    Usage { context_tokens: Some(u(&tu["last"], "inputTokens")), context_window: tu["modelContextWindow"].as_u64().filter(|w| *w > 0), ..Default::default() }
+}
+
+/// `highRiskCyberActivity` → "high risk cyber activity".
+fn camel_words(s: &str) -> String {
+    snake(s).replace('_', " ").trim().to_string()
 }
 
 fn usage_of(v: &Value) -> Usage {
@@ -1065,6 +1358,102 @@ mod tests {
         assert!(text.contains("Created accept.txt containing yes."), "{text}");
         assert!(ev.iter().any(|e| matches!(e, AgentEvent::Usage { usage } if usage.input_tokens + usage.cache_read_tokens > 0)));
         assert!(matches!(ev.last(), Some(AgentEvent::Done { ok: true, .. })));
+    }
+
+    /// Real run (Codex 0.172, gpt-6-luna): the agent starts a subagent,
+    /// waits for it, gives it more to do and waits again. The subagent's own
+    /// thread streams on the same connection.
+    #[test]
+    fn replay_subagent() {
+        let (ev, _) = live(include_str!("../../tests/fixtures/codex_app_subagent.jsonl"), false, |_| None);
+        let spawn = ev.iter().find_map(|e| match e { AgentEvent::ToolStart { tool } if tool.name == "spawn_agent" => Some(tool.clone()), _ => None }).expect("the subagent's row");
+        assert_eq!(spawn.kind, lary_core::ToolKind::Task);
+        assert_eq!(spawn.task_label().as_deref(), Some("alpha_beta"));
+        assert!(spawn.background && spawn.task_id.is_some());
+        // Its words stay under its row: none of them is the chat's.
+        let chat: String = ev.iter().filter_map(|e| match e { AgentEvent::Text { text } | AgentEvent::TextDelta { text } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(chat.trim(), "DONE", "only the chat's own reply");
+        let nested: String = ev
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Subagent { parent_tool_id, inner } if *parent_tool_id == spawn.id => match inner.as_ref() {
+                    AgentEvent::Text { text } | AgentEvent::TextDelta { text } => Some(text.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(nested.contains("ALPHA") && nested.contains("BETA"), "{nested}");
+        // The chat's context is its own, not the subagent's.
+        let chat_ctx: Vec<u64> = ev.iter().filter_map(|e| match e { AgentEvent::Usage { usage } => usage.context_tokens, _ => None }).collect();
+        assert!(chat_ctx.windows(2).all(|w| w[0] <= w[1]), "the chat's context only grows: {chat_ctx:?}");
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Subagent { inner, .. } if matches!(inner.as_ref(), AgentEvent::Usage { .. }))));
+        // Running, finished, running again (a message), finished, with what it said last.
+        let states: Vec<ToolStatus> = ev.iter().filter_map(|e| match e { AgentEvent::ToolUpdate { id, status: Some(s), .. } if *id == spawn.id => Some(*s), _ => None }).collect();
+        assert_eq!(states, [ToolStatus::Completed, ToolStatus::Running, ToolStatus::Completed]);
+        let last = ev.iter().rev().find_map(|e| match e { AgentEvent::ToolUpdate { id, output, .. } if *id == spawn.id => output.clone(), _ => None });
+        assert_eq!(last.as_deref(), Some("BETA"));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolStart { tool } if tool.name == "send_input" && tool.input["description"] == "alpha_beta")));
+        assert!(matches!(ev.last(), Some(AgentEvent::Done { ok: true, .. })));
+    }
+
+    /// Shapes from the app server's schema that a short run doesn't produce.
+    #[test]
+    fn documented_notifications() {
+        let lines = [
+            r#"{"id":0,"result":{}}"#,
+            r#"{"id":1,"result":{"thread":{"id":"th1"},"model":"gpt-6-luna"}}"#,
+            r#"{"id":2,"result":{"turn":{"id":"u1","status":"inProgress","items":[]}}}"#,
+            r#"{"method":"model/rerouted","params":{"threadId":"th1","turnId":"u1","fromModel":"gpt-6-luna","toModel":"gpt-6-sol","reason":"highRiskCyberActivity"}}"#,
+            r#"{"method":"warning","params":{"message":"Sandbox is degraded"}}"#,
+            r#"{"method":"warning","params":{"message":"Sandbox is degraded"}}"#,
+            r#"{"method":"configWarning","params":{"summary":"Unknown key","details":"features.foo"}}"#,
+            r#"{"method":"item/reasoning/textDelta","params":{"threadId":"th1","turnId":"u1","itemId":"r1","contentIndex":0,"delta":"Thinking it over"}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"th1","turnId":"u1","item":{"type":"sleep","id":"z1","durationMs":3000}}}"#,
+            r#"{"method":"item/started","params":{"threadId":"th1","turnId":"u1","item":{"type":"dynamicToolCall","id":"d1","tool":"lookup","namespace":"crm","arguments":{"q":"x"},"status":"inProgress"}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"th1","turnId":"u1","item":{"type":"dynamicToolCall","id":"d1","tool":"lookup","namespace":"crm","arguments":{"q":"x"},"status":"completed","success":true,"contentItems":[{"type":"inputText","text":"found it"}]}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"th1","turnId":"u1","item":{"type":"imageGeneration","id":"g1","status":"completed","revisedPrompt":"a red cube","savedPath":"C:\\work\\demo\\cube.png"}}}"#,
+            r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"th1","turnId":"u1","tokenUsage":{"total":{"inputTokens":10,"outputTokens":2},"last":{"inputTokens":10,"outputTokens":2},"modelContextWindow":400000}}}"#,
+            r#"{"method":"item/started","params":{"threadId":"stranger","turnId":"x","item":{"type":"agentMessage","id":"m9","text":"not ours"}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"stranger","turnId":"x","item":{"type":"agentMessage","id":"m9","text":"not ours"}}}"#,
+            r#"{"method":"turn/completed","params":{"threadId":"th1","turn":{"id":"u1","status":"completed","items":[]}}}"#,
+        ];
+        let (ev, _) = live(&lines.join("\n"), false, |_| None);
+        let notices: Vec<&str> = ev.iter().filter_map(|e| match e { AgentEvent::Notice { text } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(notices, ["Codex moved this turn to another model: high risk cyber activity", "Sandbox is degraded", "Unknown key: features.foo"]);
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Model { model } if model == "gpt-6-sol")));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Reasoning { text, .. } if text == "Thinking it over")));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolStart { tool } if tool.name == "sleep" && tool.status == ToolStatus::Completed)));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolUpdate { id, output: Some(o), .. } if id == "d1" && o == "found it")));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolImages { id, .. } if id == "g1")));
+        assert_eq!(final_of(&ev, "g1"), Some(ToolStatus::Completed));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::Usage { usage } if usage.context_window == Some(400_000))));
+        let said: String = ev.iter().filter_map(|e| match e { AgentEvent::Text { text } | AgentEvent::TextDelta { text } => Some(text.as_str()), _ => None }).collect();
+        assert!(!said.contains("not ours"), "another thread's words never reach the chat");
+    }
+
+    fn final_of(ev: &[AgentEvent], id: &str) -> Option<ToolStatus> {
+        ev.iter().rev().find_map(|e| match e { AgentEvent::ToolUpdate { id: i, status: Some(s), .. } if i == id => Some(*s), AgentEvent::ToolStart { tool } if tool.id == id => Some(tool.status), _ => None })
+    }
+
+    /// A sandboxed command asks to reach a host: Codex's own lasting rules
+    /// for it are offered and sent back as proposed.
+    #[test]
+    fn network_rule_offered() {
+        let lines = [
+            r#"{"id":0,"result":{}}"#,
+            r#"{"id":1,"result":{"thread":{"id":"th1"}}}"#,
+            r#"{"id":2,"result":{"turn":{"id":"u1","status":"inProgress","items":[]}}}"#,
+            r#"{"id":"r7","method":"item/commandExecution/requestApproval","params":{"threadId":"th1","turnId":"u1","itemId":"c1","command":"curl https://example.com","networkApprovalContext":{"host":"example.com","protocol":"https"},"proposedNetworkPolicyAmendments":[{"host":"example.com","action":"allow"},{"host":"example.com","action":"deny"}]}}"#,
+        ];
+        let mut seen = Vec::new();
+        let (_, written) = live(&lines.join("\n"), false, |r| {
+            seen = r.options.iter().map(|o| o.label.clone()).collect();
+            r.options.iter().find(|o| o.label == "Always allow example.com").map(|o| TurnCommand::Permission { request_id: r.id.clone(), reply: Reply::option(Some(o.id.clone())) })
+        });
+        assert_eq!(seen, ["Allow", "Allow for this session", "Always allow example.com", "Deny", "Always block example.com"]);
+        let answer = written.iter().find(|w| w["id"] == "r7").expect("answered");
+        assert_eq!(answer["result"]["decision"]["applyNetworkPolicyAmendment"]["network_policy_amendment"], json!({"host": "example.com", "action": "allow"}));
     }
 
     /// Real run: plan mode, request_user_input answered from the card.

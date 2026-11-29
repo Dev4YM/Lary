@@ -363,6 +363,24 @@ impl CodexStream {
         sink.send(AgentEvent::ToolUpdate { id: id.to_string(), status: Some(status), output, diffs: Vec::new(), is_error: failed, title: None });
     }
 
+    /// A subagent thread started by another call (the app server's
+    /// `subAgentActivity`): what `wait` and the like report on it goes to
+    /// that call's row.
+    pub(super) fn adopt_agent(&mut self, thread: &str, row: &str) {
+        self.agent_threads.insert(thread.to_string(), row.to_string());
+        self.agent_done.remove(thread);
+    }
+
+    /// A subagent that finished was given more to do: it reports again.
+    pub(super) fn agent_again(&mut self, thread: &str) {
+        self.agent_done.remove(thread);
+    }
+
+    /// A subagent's run ended (reported by its own thread).
+    pub(super) fn agent_ended(&mut self, thread: &str, status: ToolStatus) {
+        self.agent_done.insert(thread.to_string(), status);
+    }
+
     fn start(&mut self, id: &str, make: impl FnOnce() -> lary_core::ToolCall, sink: &EventSink) {
         if !self.started_tools.contains_key(id) {
             let t = make();

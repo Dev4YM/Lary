@@ -6,6 +6,11 @@
 //! `session/request_permission` (surfaced to the user, or auto-approved in
 //! Full auto). Sessions are resumed with `session/load` when the agent
 //! supports it; replayed history is ignored because Lary already has it.
+//!
+//! Cursor's own additions are handled too: its questions, plans, to-dos,
+//! subagent facts and images (`cursor/*` requests), and subagents that run
+//! as sessions of their own (`subagent_spawned`, offered with the
+//! `subagents` capability), which go under the call that started them.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,7 +28,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{content_text, normalize_input, plan_entries, s, usage_from};
-use crate::events::{AgentEvent, EventSink, PermissionOption, PermissionRequest, TurnCommand};
+use crate::events::{AgentEvent, AskOption, AskQuestion, EventSink, PermissionOption, PermissionRequest, RequestKind, TurnCommand};
 use crate::request::TurnRequest;
 
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -132,6 +137,18 @@ impl std::fmt::Display for RpcError {
 struct PendingPermission {
     rpc_id: Value,
     request_id: String,
+    kind: Pending,
+}
+
+/// What a card the agent is waiting on answers.
+enum Pending {
+    /// `session/request_permission`: the option picked.
+    Permission,
+    /// Cursor's `cursor/ask_question`: each question's id and its options'
+    /// (label, id).
+    Questions(Vec<(String, Vec<(String, String)>)>),
+    /// Cursor's `cursor/create_plan`: accepted, or sent back.
+    Plan,
 }
 
 struct Terminal {
@@ -184,6 +201,19 @@ pub struct Acp {
     cost: Option<f64>,
     child: Option<tokio::process::Child>,
     stderr_tail: Arc<Mutex<Vec<String>>>,
+    /// Subagents' own sessions (agents that run them as sessions of their
+    /// own, Cursor's), by session id → the call whose row they go under.
+    children: HashMap<String, String>,
+    /// A message that may be the agent reporting a failure in words (Cursor
+    /// sends errors as a last paragraph of the reply): held until the turn
+    /// shows whether anything follows it.
+    held: Option<String>,
+    /// Anything shown for this turn yet (text, thinking, a tool).
+    said: bool,
+    /// The to-do list as last sent (Cursor merges updates into it by id).
+    todos: Vec<(String, String, String)>,
+    /// Handling a subagent's session (nothing of it is the chat's reply).
+    in_child: bool,
 }
 
 impl Acp {
@@ -214,6 +244,11 @@ impl Acp {
             cost: None,
             child: None,
             stderr_tail: Arc::new(Mutex::new(Vec::new())),
+            children: HashMap::new(),
+            held: None,
+            said: false,
+            todos: Vec::new(),
+            in_child: false,
         }
     }
 
@@ -285,7 +320,14 @@ impl Acp {
             (None, true) => {
                 if s(&msg, "method") == Some("session/update") && !self.replaying {
                     let update = msg["params"]["update"].clone();
-                    self.on_update(&update);
+                    // A subagent's own session: under its row, never the chat.
+                    match s(&msg["params"], "sessionId").filter(|sid| self.session_id.as_deref().is_some_and(|main| main != *sid)) {
+                        Some(sid) => match self.children.get(sid).cloned() {
+                            Some(row) => self.nested(&row, |me| me.on_update(&update)),
+                            None => self.sink.log(format!("update for session {sid}, not this chat's: {update}")),
+                        },
+                        None => self.on_update(&update),
+                    }
                 }
             }
             (None, false) => {}
@@ -310,9 +352,39 @@ impl Acp {
             Some(TurnCommand::Permission { request_id, reply }) => {
                 if self.permission.as_ref().map(|p| p.request_id == request_id).unwrap_or(false) {
                     let p = self.permission.take().unwrap();
-                    let outcome = match reply.option_id {
-                        Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
-                        None => json!({ "outcome": { "outcome": "cancelled" } }),
+                    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+                    let outcome = match p.kind {
+                        Pending::Permission => match reply.option_id {
+                            Some(o) => json!({ "outcome": { "outcome": "selected", "optionId": o } }),
+                            None => cancelled,
+                        },
+                        // Each question's options picked, by id (a label
+                        // typed in that isn't one of them can't be sent).
+                        Pending::Questions(qs) => {
+                            let answers: Vec<Value> = qs
+                                .iter()
+                                .zip(&reply.answers)
+                                .map(|((qid, opts), picked)| {
+                                    let ids: Vec<&str> = picked.iter().filter_map(|l| opts.iter().find(|(label, _)| label == l).map(|(_, id)| id.as_str())).collect();
+                                    json!({ "questionId": qid, "selectedOptionIds": ids })
+                                })
+                                .filter(|a| a["selectedOptionIds"].as_array().is_some_and(|i| !i.is_empty()))
+                                .collect();
+                            if answers.is_empty() {
+                                let why = reply.message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "The user skipped the questions".into());
+                                json!({ "outcome": { "outcome": "skipped", "reason": why } })
+                            } else {
+                                json!({ "outcome": { "outcome": "answered", "answers": answers } })
+                            }
+                        }
+                        Pending::Plan => match reply.option_id.as_deref() {
+                            Some("approve") => json!({ "outcome": { "outcome": "accepted" } }),
+                            Some(_) => {
+                                let why = reply.message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "Keep planning: the user isn't ready to build this yet".into());
+                                json!({ "outcome": { "outcome": "rejected", "reason": why } })
+                            }
+                            None => cancelled,
+                        },
                     };
                     self.respond(p.rpc_id, outcome);
                 }
@@ -403,6 +475,31 @@ impl Acp {
                 self.terminals.remove(&tid);
                 self.respond(id, Value::Null);
             }
+            "cursor/ask_question" => self.on_questions(id, &params),
+            "cursor/create_plan" => self.on_plan(id, &params),
+            // What Cursor tells about a call once it's done, as requests
+            // it doesn't wait on: its to-do list, a subagent's facts, an
+            // image it made.
+            "cursor/update_todos" => {
+                self.on_todos(&params);
+                self.respond(id, json!({}));
+            }
+            "cursor/task" => {
+                if let Some(call) = s(&params, "toolCallId") {
+                    let duration_ms = params["durationMs"].as_u64();
+                    let agent_name = s(&params, "subagentType").map(String::from);
+                    let task_id = s(&params, "agentId").map(String::from);
+                    self.sink.send(AgentEvent::ToolMeta { id: call.to_string(), duration_ms, background: None, agent_name, task_id });
+                }
+                self.respond(id, json!({}));
+            }
+            "cursor/generate_image" => {
+                if let (Some(call), Some(path)) = (s(&params, "toolCallId"), s(&params, "filePath")) {
+                    let path = self.resolve_path(path).to_string_lossy().to_string();
+                    self.sink.send(AgentEvent::ToolImages { id: call.to_string(), images: vec![Part::Image { mime: Some(mime_for(&path).into()), source: MediaSource::Path { path } }] });
+                }
+                self.respond(id, json!({}));
+            }
             other => self.respond_error(id, -32601, format!("method not supported by Lary: {other}")),
         }
     }
@@ -481,8 +578,161 @@ impl Acp {
             .unwrap_or_else(|| "The agent is asking for permission".into());
         let detail = detail.filter(|d| d.trim() != title && !title.ends_with(d.trim()));
         let request_id = format!("acp-{}", id);
-        self.permission = Some(PendingPermission { rpc_id: id, request_id: request_id.clone() });
+        self.permission = Some(PendingPermission { rpc_id: id, request_id: request_id.clone(), kind: Pending::Permission });
         self.sink.send(AgentEvent::Permission { request: PermissionRequest { id: request_id, title, tool_call_id, detail, options, ..Default::default() } });
+    }
+
+    /// Cursor's questions (`cursor/ask_question`), on one card.
+    fn on_questions(&mut self, id: Value, params: &Value) {
+        if self.cancelled {
+            return self.respond(id, json!({ "outcome": { "outcome": "cancelled" } }));
+        }
+        let mut questions = Vec::new();
+        let mut keys = Vec::new();
+        for q in params["questions"].as_array().into_iter().flatten() {
+            let opts: Vec<(String, String)> = q["options"].as_array().into_iter().flatten().filter_map(|o| Some((s(o, "label")?.to_string(), s(o, "id")?.to_string()))).collect();
+            questions.push(AskQuestion {
+                id: s(q, "id").map(String::from),
+                header: None,
+                question: s(q, "prompt").unwrap_or("").to_string(),
+                multi: q["allowMultiple"].as_bool().unwrap_or(false),
+                options: opts.iter().map(|(label, _)| AskOption { label: label.clone(), description: None }).collect(),
+            });
+            keys.push((s(q, "id").unwrap_or("").to_string(), opts));
+        }
+        let title = s(params, "title").filter(|t| !t.trim().is_empty()).map(String::from).unwrap_or_else(|| format!("{} has a question", self.req.agent.display_name()));
+        let request_id = format!("acp-{}", id);
+        let tool_call_id = s(params, "toolCallId").map(String::from);
+        self.permission = Some(PendingPermission { rpc_id: id, request_id: request_id.clone(), kind: Pending::Questions(keys) });
+        self.sink.send(AgentEvent::Permission { request: PermissionRequest { id: request_id, title, tool_call_id, kind: RequestKind::Question, questions, ..Default::default() } });
+    }
+
+    /// Cursor's plan (`cursor/create_plan`), to build or send back.
+    fn on_plan(&mut self, id: Value, params: &Value) {
+        if self.cancelled {
+            return self.respond(id, json!({ "outcome": { "outcome": "cancelled" } }));
+        }
+        let name = s(params, "name").filter(|n| !n.trim().is_empty());
+        let mut plan = s(params, "plan").unwrap_or("").trim().to_string();
+        if plan.is_empty() {
+            let overview = s(params, "overview").unwrap_or("").trim();
+            let todos: Vec<String> = params["todos"].as_array().into_iter().flatten().filter_map(|t| s(t, "content")).map(|c| format!("- {c}")).collect();
+            plan = [overview.to_string(), todos.join("\n")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n\n");
+        }
+        if let Some(n) = name.filter(|_| !plan.trim_start().starts_with('#')) {
+            plan = format!("# {n}\n\n{plan}");
+        }
+        let opt = |id: &str, label: &str, kind: &str| PermissionOption { id: id.into(), label: label.into(), kind: kind.into() };
+        let request_id = format!("acp-{}", id);
+        let tool_call_id = s(params, "toolCallId").map(String::from);
+        self.permission = Some(PendingPermission { rpc_id: id, request_id: request_id.clone(), kind: Pending::Plan });
+        self.sink.send(AgentEvent::Permission {
+            request: PermissionRequest {
+                id: request_id,
+                title: format!("{}'s plan is ready", self.req.agent.display_name()),
+                tool_call_id,
+                kind: RequestKind::Plan,
+                plan: Some(plan),
+                options: vec![opt("approve", "Build the plan", "allow_once"), opt("keep", "Keep planning", "reject_once")],
+                ..Default::default()
+            },
+        });
+    }
+
+    /// Cursor's to-do list (`cursor/update_todos`): the whole list, or
+    /// changes merged into it by id.
+    fn on_todos(&mut self, params: &Value) {
+        let new: Vec<(String, String, String)> = params["todos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some((s(t, "id")?.to_string(), s(t, "content").unwrap_or("").to_string(), s(t, "status").unwrap_or("pending").to_string())))
+            .collect();
+        if params["merge"].as_bool() == Some(true) {
+            for t in new {
+                match self.todos.iter_mut().find(|x| x.0 == t.0) {
+                    Some(x) => {
+                        if !t.1.is_empty() {
+                            x.1 = t.1;
+                        }
+                        x.2 = t.2;
+                    }
+                    None => self.todos.push(t),
+                }
+            }
+        } else {
+            self.todos = new;
+        }
+        let list: Vec<Value> = self.todos.iter().map(|(_, c, st)| json!({ "content": c, "status": st })).collect();
+        if let Some(entries) = plan_entries(&Value::Array(list)) {
+            self.sink.send(AgentEvent::Plan { entries });
+        }
+    }
+
+    /// Run `f` with what it sends recorded under the subagent row `row`.
+    fn nested(&mut self, row: &str, f: impl FnOnce(&mut Self)) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let outer = std::mem::replace(&mut self.sink, EventSink::new(tx));
+        // The chat's own reply and cost stay as they were.
+        let (said, cost) = (self.said, self.cost);
+        self.in_child = true;
+        f(self);
+        self.in_child = false;
+        self.sink = outer;
+        (self.said, self.cost) = (said, cost);
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                AgentEvent::Log { .. } => self.sink.send(e),
+                AgentEvent::Done { .. } | AgentEvent::Idle | AgentEvent::Waiting => {}
+                e => self.sink.send(AgentEvent::Subagent { parent_tool_id: row.to_string(), inner: Box::new(e) }),
+            }
+        }
+    }
+
+    /// A subagent starts (or starts again) in a session of its own, or its
+    /// run ends.
+    fn on_subagent(&mut self, u: &Value) {
+        let Some(sid) = s(u, "subagentSessionId").map(String::from) else { return };
+        let meta = &u["_meta"]["cursor"];
+        match s(u, "sessionUpdate").unwrap_or("") {
+            "subagent_spawned" => {
+                let row = s(meta, "toolCallId").map(String::from).unwrap_or_else(|| format!("subagent-{sid}"));
+                let name = s(u, "name").filter(|n| !n.is_empty()).map(String::from);
+                let task = s(u, "task").filter(|t| !t.is_empty()).map(String::from);
+                if self.known_tools.insert(row.clone()) {
+                    let input = json!({ "description": task.clone().unwrap_or_else(|| "Subagent".into()), "subagent_type": name });
+                    let mut t = ToolCall::new(row.clone(), "Task", input);
+                    t.background = true;
+                    self.sink.send(AgentEvent::ToolStart { tool: t });
+                } else {
+                    self.sink.send(AgentEvent::ToolUpdate { id: row.clone(), status: Some(ToolStatus::Running), output: None, diffs: Vec::new(), is_error: false, title: None });
+                }
+                let task_id = s(meta, "agentId").map(String::from);
+                self.sink.send(AgentEvent::ToolMeta { id: row.clone(), duration_ms: None, background: Some(true), agent_name: name, task_id });
+                if let Some(m) = s(meta, "model") {
+                    self.sink.send(AgentEvent::Subagent { parent_tool_id: row.clone(), inner: Box::new(AgentEvent::Model { model: m.to_string() }) });
+                }
+                self.children.insert(sid, row);
+            }
+            "subagent_state_update" => {
+                let Some(row) = self.children.get(&sid).cloned() else { return };
+                let status = match s(u, "state").unwrap_or("") {
+                    "completed" => ToolStatus::Completed,
+                    "failed" => ToolStatus::Failed,
+                    "cancelled" | "disconnected" => ToolStatus::Cancelled,
+                    _ => return,
+                };
+                self.sink.send(AgentEvent::ToolUpdate { id: row, status: Some(status), output: None, diffs: Vec::new(), is_error: status == ToolStatus::Failed, title: None });
+            }
+            _ => {}
+        }
+    }
+
+    /// Show what was held back as part of the reply after all.
+    fn release(&mut self) {
+        if let Some(h) = self.held.take() {
+            self.sink.text(h);
+        }
     }
 
     fn terminal_create(&mut self, params: &Value) -> Result<String, String> {
@@ -555,11 +805,28 @@ impl Acp {
 
     fn on_update(&mut self, u: &Value) {
         let content = &u["content"];
-        match s(u, "sessionUpdate").unwrap_or("") {
+        let kind = s(u, "sessionUpdate").unwrap_or("");
+        // Anything shown after a held paragraph: it wasn't the end.
+        if matches!(kind, "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan" | "subagent_spawned") {
+            self.release();
+            self.said = true;
+        }
+        match kind {
             "agent_message_chunk" => match s(content, "type").unwrap_or("text") {
                 "text" => {
                     if let Some(t) = s(content, "text").filter(|t| !t.is_empty()) {
-                        self.sink.text(t);
+                        self.release();
+                        // Cursor reports a failure as a paragraph of its own
+                        // ("Error: …", or the whole reply being "Add a payment
+                        // method to continue"): held until the turn shows
+                        // whether it was the last word.
+                        let body = t.trim();
+                        if !self.in_child && t.starts_with("\n\n") && !body.is_empty() && (body.starts_with("Error:") || !self.said) {
+                            self.held = Some(t.to_string());
+                        } else {
+                            self.said = true;
+                            self.sink.text(t);
+                        }
                     }
                 }
                 "resource_link" => {
@@ -590,9 +857,22 @@ impl Acp {
                     self.known_tools.insert(id.clone());
                     self.sink.send(AgentEvent::ToolStart { tool: acp_tool(u) });
                 }
-                let status = s(u, "status").map(map_status);
+                let mut status = s(u, "status").map(map_status);
+                // "Completed" can mean it ran and failed, was turned down, or
+                // goes on in the background (Cursor says which only in its
+                // raw output).
+                let mut note = None;
+                if status == Some(ToolStatus::Completed) {
+                    if let Some((st, why)) = raw_outcome(&u["rawOutput"]) {
+                        status = Some(st);
+                        note = why;
+                        if st == ToolStatus::Running {
+                            self.sink.send(AgentEvent::ToolMeta { id: id.clone(), duration_ms: None, background: Some(true), agent_name: None, task_id: None });
+                        }
+                    }
+                }
                 let (output, diffs) = tool_content(u);
-                let output = self.terminal_text(u).or(output).or_else(|| u.get("rawOutput").filter(|r| !r.is_null()).map(content_text));
+                let output = self.terminal_text(u).or(output).or(note).or_else(|| u.get("rawOutput").filter(|r| !r.is_null()).map(content_text));
                 // Agents refine a call's title as they learn more ("Read
                 // src/main.rs" after "Read file").
                 let title = s(u, "title").filter(|t| !t.trim().is_empty()).and_then(|_| acp_tool(u).title);
@@ -628,6 +908,7 @@ impl Acp {
                     self.sink.notice("Compacting context");
                 }
             }
+            "subagent_spawned" | "subagent_state_update" => self.on_subagent(u),
             "current_mode_update" | "session_info_update" | "config_option_update" | "available_commands_update" | "user_message_chunk" => {
                 self.sink.log(u.to_string());
             }
@@ -685,7 +966,9 @@ impl Acp {
                 "initialize",
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
-                    "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true },
+                    // Subagents as sessions of their own (Cursor), shown under
+                    // the call that started them.
+                    "clientCapabilities": { "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": true, "_meta": { "subagents": true } },
                     "clientInfo": { "name": "lary", "title": "Lary", "version": lary_core::APP_VERSION },
                 }),
             )
@@ -781,6 +1064,17 @@ impl Acp {
         match self.call("session/prompt", json!({ "sessionId": sid, "prompt": prompt })).await {
             Ok(v) => {
                 let stop = s(&v, "stopReason").unwrap_or("end_turn").to_string();
+                // The turn ended on a held paragraph: the agent saying it
+                // failed, not a reply.
+                if let Some(h) = self.held.take() {
+                    if stop != "cancelled" {
+                        let msg = h.trim();
+                        self.sink.error(msg.strip_prefix("Error:").map(str::trim).unwrap_or(msg).to_string());
+                        self.sink.done(false, Some("error".into()));
+                        return;
+                    }
+                    self.sink.text(h);
+                }
                 if let Some(c) = self.cost {
                     self.sink.send(AgentEvent::Usage { usage: usage_from(0, 0, 0, 0, 0, Some(c)) });
                 }
@@ -872,6 +1166,30 @@ fn map_status(s: &str) -> ToolStatus {
     }
 }
 
+/// What a call reported "completed" really came to, from its raw output
+/// (Cursor marks every finished call completed): failed (an error, an
+/// exit code, denied), turned down, or still going in the background.
+fn raw_outcome(raw: &Value) -> Option<(ToolStatus, Option<String>)> {
+    let text = |v: &Value| v.as_str().map(String::from).or_else(|| s(v, "message").map(String::from)).filter(|t| !t.trim().is_empty());
+    if raw["rejected"].as_bool() == Some(true) || raw["rejected"].is_object() {
+        let why = text(&raw["reason"]).or_else(|| text(&raw["rejected"]["reason"])).unwrap_or_else(|| "Rejected".into());
+        return Some((ToolStatus::Cancelled, Some(why)));
+    }
+    if raw["permissionDenied"].as_bool() == Some(true) {
+        return Some((ToolStatus::Failed, Some("Permission denied".into())));
+    }
+    if !raw["error"].is_null() && raw.get("error").is_some() {
+        return Some((ToolStatus::Failed, text(&raw["error"]).or_else(|| Some("Failed".into()))));
+    }
+    if raw["exitCode"].as_i64().is_some_and(|c| c != 0) {
+        return Some((ToolStatus::Failed, None));
+    }
+    if raw["isBackground"].as_bool() == Some(true) {
+        return Some((ToolStatus::Running, None));
+    }
+    None
+}
+
 fn kind_of(kind: &str, title: &str) -> ToolKind {
     match kind {
         "read" => ToolKind::Read,
@@ -938,14 +1256,19 @@ fn acp_tool(u: &Value) -> ToolCall {
     let kind = kind_of(kind_s, &title);
     let input = normalize_input(u.get("rawInput").cloned().unwrap_or(Value::Null));
     let name = if title.is_empty() { kind_s.to_string() } else { title.split_whitespace().next().unwrap_or(kind_s).trim_matches('`').to_string() };
+    // A subagent call says so by what it carries (Cursor files it as "other").
+    let subagent = ["subagentType", "subagent_type"].iter().find_map(|k| s(&input, k)).map(String::from);
     let mut t = ToolCall::new(id, name, input);
-    t.kind = kind;
+    t.kind = if subagent.is_some() { ToolKind::Task } else { kind };
+    if subagent.is_some() {
+        t.agent_name = subagent;
+    }
     t.status = s(u, "status").map(map_status).unwrap_or(ToolStatus::Pending);
     let described = t.describe();
     t.title = Some(if described.split_whitespace().count() > 1 || title.is_empty() {
         described
     } else {
-        format!("{} {}", verb(kind), title.trim_matches('`'))
+        format!("{} {}", verb(t.kind), title.trim_matches('`'))
     });
     t.locations = u["locations"].as_array().map(|a| a.iter().filter_map(|l| s(l, "path").map(|p| p.to_string())).collect()).unwrap_or_default();
     let (output, diffs) = tool_content(u);
@@ -1104,6 +1427,208 @@ mod tests {
             }
         }
         (events, seen)
+    }
+
+    /// A fake agent that answers the setup, then plays `script` for the
+    /// prompt: notifications go straight out, a request waits for Lary's
+    /// answer. The prompt ends with `stop`.
+    async fn scripted(mut from_client: mpsc::UnboundedReceiver<Value>, to_client: mpsc::UnboundedSender<Value>, script: Vec<Value>, stop: &'static str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        while let Some(m) = from_client.recv().await {
+            seen.push(m.clone());
+            let id = m.get("id").cloned();
+            match s(&m, "method") {
+                Some("initialize") => drop(to_client.send(json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"authMethods":[]}}))),
+                Some("session/new") => drop(to_client.send(json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"main"}}))),
+                Some("session/prompt") => {
+                    for step in &script {
+                        let _ = to_client.send(step.clone());
+                        if let (Some(rid), Some(_)) = (step.get("id"), step.get("method")) {
+                            while let Some(r) = from_client.recv().await {
+                                seen.push(r.clone());
+                                if r.get("id") == Some(rid) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let _ = to_client.send(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop}}));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        seen
+    }
+
+    /// Runs a Cursor-shaped turn; `replies` answer cards by request id.
+    async fn run_script(script: Vec<Value>, stop: &'static str, replies: Vec<(&'static str, crate::events::Reply)>) -> (Vec<AgentEvent>, Vec<Value>) {
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
+        let mut r = req(RunMode::AutoEdit);
+        r.agent = AgentKind::Cursor;
+        r.model = None;
+        let agent = tokio::spawn(scripted(out_rx, in_tx, script, stop));
+        let mut acp = Acp::new(r, EventSink::new(ev_tx), out_tx, in_rx, ctl_rx);
+        let responder = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                for (id, reply) in &replies {
+                    let _ = ctl_tx.send(TurnCommand::Permission { request_id: id.to_string(), reply: reply.clone() });
+                }
+            }
+        };
+        tokio::select! {
+            _ = acp.session_flow() => {}
+            _ = responder => {}
+        }
+        drop(acp);
+        let seen = agent.await.unwrap();
+        let mut events = Vec::new();
+        while let Ok(e) = ev_rx.try_recv() {
+            if !matches!(e, AgentEvent::Log { .. }) {
+                events.push(e);
+            }
+        }
+        (events, seen)
+    }
+
+    fn upd(session: &str, u: Value) -> Value {
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":u}})
+    }
+
+    fn chunk(text: &str) -> Value {
+        upd("main", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}))
+    }
+
+    fn said(ev: &[AgentEvent]) -> String {
+        ev.iter().filter_map(|e| match e { AgentEvent::Text { text } | AgentEvent::TextDelta { text } => Some(text.as_str()), _ => None }).collect()
+    }
+
+    fn errors(ev: &[AgentEvent]) -> Vec<&str> {
+        ev.iter().filter_map(|e| match e { AgentEvent::Error { message } => Some(message.as_str()), _ => None }).collect()
+    }
+
+    /// Recorded from cursor-agent (an account without a payment method):
+    /// the whole reply is the failure, and the turn ends "normally".
+    #[tokio::test]
+    async fn a_failure_sent_as_the_reply_is_an_error() {
+        let (ev, seen) = run_script(vec![chunk("\n\nAdd a payment method to continue")], "end_turn", vec![]).await;
+        assert_eq!(errors(&ev), ["Add a payment method to continue"]);
+        assert_eq!(said(&ev), "", "not shown as the agent's reply");
+        assert!(matches!(ev.last(), Some(AgentEvent::Done { ok: false, .. })));
+        let init = seen.iter().find(|m| s(m, "method") == Some("initialize")).unwrap();
+        assert_eq!(init["params"]["clientCapabilities"]["_meta"]["subagents"], true, "subagents offered");
+        // After a reply, only an "Error:" paragraph is one.
+        let (ev, _) = run_script(vec![chunk("Working on it"), chunk("\n\nError: [unavailable] boom")], "end_turn", vec![]).await;
+        assert_eq!(errors(&ev), ["[unavailable] boom"]);
+        assert_eq!(said(&ev), "Working on it");
+        let (ev, _) = run_script(vec![chunk("Done."), chunk("\n\nAnything else?")], "end_turn", vec![]).await;
+        assert!(errors(&ev).is_empty());
+        assert_eq!(said(&ev), "Done.\n\nAnything else?");
+        // A paragraph held back goes on as the reply when more follows.
+        let (ev, _) = run_script(vec![chunk("\n\nFirst"), chunk(" and more")], "end_turn", vec![]).await;
+        assert_eq!((said(&ev).as_str(), errors(&ev).len()), ("\n\nFirst and more", 0));
+        assert!(matches!(ev.last(), Some(AgentEvent::Done { ok: true, .. })));
+    }
+
+    /// Cursor marks every finished call "completed"; its raw output says
+    /// how it went (shapes from cursor-agent's ACP code).
+    #[tokio::test]
+    async fn a_completed_call_ends_as_its_raw_output_says() {
+        let call = |id: &str, title: &str, kind: &str, input: Value| upd("main", json!({"sessionUpdate":"tool_call","toolCallId":id,"title":title,"kind":kind,"status":"in_progress","rawInput":input}));
+        let done = |id: &str, raw: Value| upd("main", json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","rawOutput":raw}));
+        let script = vec![
+            call("sh", "`cmd /c exit 3`", "execute", json!({"command": "cmd /c exit 3"})),
+            done("sh", json!({"exitCode": 3, "stdout": "", "stderr": ""})),
+            call("web", "Fetch example.com", "fetch", json!({"url": "https://example.com"})),
+            done("web", json!({"rejected": true, "reason": "Not now"})),
+            call("grep", "Grep foo", "search", json!({"pattern": "foo"})),
+            done("grep", json!({"error": "ripgrep failed"})),
+            call("ok", "Read a.rs", "read", json!({"file_path": "a.rs"})),
+            done("ok", json!({"content": "fn main() {}"})),
+            call("task", "Explore the parser", "other", json!({"description": "Explore the parser", "prompt": "look", "subagentType": "explore"})),
+            done("task", json!({"isBackground": true})),
+        ];
+        let (ev, _) = run_script(script, "end_turn", vec![]).await;
+        let last = |id: &str| ev.iter().rev().find_map(|e| match e { AgentEvent::ToolUpdate { id: i, status: Some(s), output, .. } if i == id => Some((*s, output.clone())), _ => None }).unwrap();
+        assert_eq!(last("sh").0, ToolStatus::Failed, "a non-zero exit");
+        assert_eq!(last("web"), (ToolStatus::Cancelled, Some("Not now".into())));
+        assert_eq!(last("grep"), (ToolStatus::Failed, Some("ripgrep failed".into())));
+        assert_eq!(last("ok").0, ToolStatus::Completed);
+        assert_eq!(last("task").0, ToolStatus::Running, "a background subagent goes on");
+        let task = ev.iter().find_map(|e| match e { AgentEvent::ToolStart { tool } if tool.id == "task" => Some(tool), _ => None }).unwrap();
+        assert_eq!((task.kind, task.agent_name.as_deref()), (ToolKind::Task, Some("explore")));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, background: Some(true), .. } if id == "task")));
+    }
+
+    /// A subagent in a session of its own (Cursor with the `subagents`
+    /// capability): its work goes under the call that started it, run by
+    /// run, and never into the chat.
+    #[tokio::test]
+    async fn a_subagent_session_goes_under_its_call() {
+        let spawned = |sid: &str| upd("main", json!({"sessionUpdate":"subagent_spawned","subagentSessionId":sid,"name":"explore","task":"Find the parser","capabilities":{},"_meta":{"cursor":{"toolCallId":"task1","agentId":"ag1","model":"gpt-5.4-nano"}}}));
+        let state = |sid: &str, s: &str| upd("main", json!({"sessionUpdate":"subagent_state_update","subagentSessionId":sid,"state":s,"_meta":{"cursor":{"toolCallId":"task1","agentId":"ag1"}}}));
+        let script = vec![
+            upd("main", json!({"sessionUpdate":"tool_call","toolCallId":"task1","title":"Find the parser","kind":"other","status":"in_progress","rawInput":{"description":"Find the parser","subagentType":"explore"}})),
+            spawned("ag1"),
+            upd("ag1", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It's in src/parse.rs"}})),
+            upd("ag1", json!({"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read src/parse.rs","kind":"read","status":"completed"})),
+            state("ag1", "completed"),
+            // Taken up again: a new session for the new run.
+            spawned("ag1.2"),
+            upd("ag1.2", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\n\nError: second run failed"}})),
+            state("ag1.2", "failed"),
+            upd("nobody", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"not ours"}})),
+            chunk("Found it."),
+        ];
+        let (ev, _) = run_script(script, "end_turn", vec![]).await;
+        assert_eq!(said(&ev), "Found it.", "the subagents' words stay theirs");
+        let nested: Vec<&AgentEvent> = ev.iter().filter_map(|e| match e { AgentEvent::Subagent { parent_tool_id, inner } if parent_tool_id == "task1" => Some(inner.as_ref()), _ => None }).collect();
+        assert!(nested.iter().any(|e| matches!(e, AgentEvent::TextDelta { text } | AgentEvent::Text { text } if text.contains("src/parse.rs"))));
+        assert!(nested.iter().any(|e| matches!(e, AgentEvent::ToolStart { tool } if tool.id == "c1")));
+        assert!(nested.iter().any(|e| matches!(e, AgentEvent::Model { model } if model == "gpt-5.4-nano")));
+        let states: Vec<ToolStatus> = ev.iter().filter_map(|e| match e { AgentEvent::ToolUpdate { id, status: Some(s), .. } if id == "task1" => Some(*s), _ => None }).collect();
+        assert_eq!(states, [ToolStatus::Running, ToolStatus::Completed, ToolStatus::Running, ToolStatus::Failed]);
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, task_id: Some(t), agent_name: Some(n), .. } if id == "task1" && t == "ag1" && n == "explore")));
+        assert!(errors(&ev).is_empty() && matches!(ev.last(), Some(AgentEvent::Done { ok: true, .. })));
+    }
+
+    /// Cursor's own requests: questions and a plan on Lary's cards, its
+    /// to-dos as the plan, a subagent's facts and an image made.
+    #[tokio::test]
+    async fn cursor_requests_are_answered() {
+        let rq = |id: u64, method: &str, params: Value| json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let script = vec![
+            rq(200, "cursor/ask_question", json!({"toolCallId":"q1","title":"A few choices","questions":[{"id":"colour","prompt":"Which colour?","options":[{"id":"r","label":"Red"},{"id":"b","label":"Blue"}],"allowMultiple":false},{"id":"parts","prompt":"Which parts?","options":[{"id":"a","label":"A"},{"id":"c","label":"C"}],"allowMultiple":true}]})),
+            rq(201, "cursor/create_plan", json!({"toolCallId":"p1","name":"Add login","overview":"","plan":"1. Add the form\n2. Wire it up","todos":[]})),
+            rq(202, "cursor/update_todos", json!({"toolCallId":"t1","todos":[{"id":"1","content":"Form","status":"in_progress"},{"id":"2","content":"Wire","status":"pending"}],"merge":false})),
+            rq(203, "cursor/update_todos", json!({"toolCallId":"t2","todos":[{"id":"1","content":"Form","status":"completed"}],"merge":true})),
+            rq(204, "cursor/task", json!({"toolCallId":"k1","description":"Scan","prompt":"scan","subagentType":"explore","model":"gpt-5.4-nano","agentId":"ag9","durationMs":4200})),
+            rq(205, "cursor/generate_image", json!({"toolCallId":"g1","description":"a cube","filePath":"cube.png"})),
+        ];
+        let replies = vec![
+            ("acp-200", crate::events::Reply { answers: vec![vec!["Blue".into()], vec!["A".into(), "C".into()]], ..Default::default() }),
+            ("acp-201", crate::events::Reply::option(Some("approve".into()))),
+        ];
+        let (ev, seen) = run_script(script, "end_turn", replies).await;
+        let card = |kind: RequestKind| ev.iter().find_map(|e| match e { AgentEvent::Permission { request } if request.kind == kind => Some(request.clone()), _ => None }).unwrap();
+        let q = card(RequestKind::Question);
+        assert_eq!((q.title.as_str(), q.questions.len(), q.questions[1].multi), ("A few choices", 2, true));
+        let p = card(RequestKind::Plan);
+        assert!(p.plan.as_deref().unwrap_or("").starts_with("# Add login\n\n1. Add the form"));
+        let answer = |id: u64| seen.iter().find(|m| m.get("id") == Some(&json!(id)) && m.get("method").is_none()).cloned().unwrap();
+        assert_eq!(answer(200)["result"]["outcome"], json!({"outcome":"answered","answers":[{"questionId":"colour","selectedOptionIds":["b"]},{"questionId":"parts","selectedOptionIds":["a","c"]}]}));
+        assert_eq!(answer(201)["result"]["outcome"]["outcome"], "accepted");
+        for id in 202..=205 {
+            assert!(answer(id).get("result").is_some(), "{id} answered");
+        }
+        let plans: Vec<Vec<(String, String)>> = ev.iter().filter_map(|e| match e { AgentEvent::Plan { entries } => Some(entries.iter().map(|x| (x.content.clone(), format!("{:?}", x.status).to_lowercase())).collect()), _ => None }).collect();
+        assert_eq!(plans.last().unwrap(), &vec![("Form".to_string(), "completed".to_string()), ("Wire".to_string(), "pending".to_string())], "merged by id");
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, duration_ms: Some(4200), task_id: Some(t), .. } if id == "k1" && t == "ag9")));
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolImages { id, .. } if id == "g1")));
     }
 
     #[tokio::test]

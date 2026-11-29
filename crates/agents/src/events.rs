@@ -46,7 +46,8 @@ pub enum AgentEvent {
     /// Images a tool returned (screenshots from MCP / browser tools).
     ToolImages { id: String, images: Vec<Part> },
     Plan { entries: Vec<PlanEntry> },
-    /// Extra facts about a tool call: run time, background-ness, subagent type.
+    /// Extra facts about a tool call: run time, background-ness, subagent
+    /// type, the agent's id for the work it started.
     ToolMeta {
         id: String,
         #[serde(default)]
@@ -55,6 +56,8 @@ pub enum AgentEvent {
         background: Option<bool>,
         #[serde(default)]
         agent_name: Option<String>,
+        #[serde(default)]
+        task_id: Option<String>,
     },
     /// Something that happened inside the subagent spawned by tool
     /// `parent_tool_id` (recorded into that tool's nested transcript).

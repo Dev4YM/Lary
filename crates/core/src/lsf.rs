@@ -549,6 +549,11 @@ pub struct ToolCall {
     /// content), as `Part::Image` parts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Part>,
+    /// The agent's own id for the work this call started in the background
+    /// (Claude Code's subagent `agentId`, a command's task id): what later
+    /// calls name it by (a message to the subagent, stopping it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 impl ToolCall {
@@ -583,9 +588,20 @@ impl ToolCall {
             background,
             agent_name,
             images: Vec::new(),
+            task_id: None,
         };
         t.title = Some(t.describe());
         t
+    }
+
+    /// What the work a call started is called, for calls that name it by
+    /// its id: the subagent's or command's own description.
+    pub fn task_label(&self) -> Option<String> {
+        ["description", "command", "prompt"]
+            .iter()
+            .find_map(|k| self.input.get(*k).and_then(|v| v.as_str()))
+            .map(|v| first_line(v).trim().to_string())
+            .filter(|v| !v.is_empty())
     }
 
     /// A subagent call (Task / Agent / spawn_agent) or one with a nested transcript.
@@ -1471,6 +1487,14 @@ pub fn close_active_tools(messages: &mut [Message], status: ToolStatus) {
             }
         }
     }
+}
+
+/// The call that started the background work the agent calls `task_id`
+/// (recursive, newest first).
+pub fn find_task<'a>(messages: &'a [Message], task_id: &str) -> Option<&'a ToolCall> {
+    messages.iter().rev().find_map(|m| {
+        m.tool_calls().collect::<Vec<_>>().into_iter().rev().find_map(|t| if t.task_id.as_deref() == Some(task_id) { Some(t) } else { find_task(&t.subagent, task_id) })
+    })
 }
 
 /// Every background / subagent call that is still active (recursive), in

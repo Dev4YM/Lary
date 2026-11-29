@@ -738,6 +738,10 @@ pub struct ClaudeStream {
     seen_tools: HashSet<String>,
     /// Background task id (shell id / async agent id) → tool call id.
     bg_by_task: HashMap<String, String>,
+    /// Each task's run going now (`run_id`): a task taken up again (a
+    /// finished subagent sent a message) runs anew under the same task id,
+    /// and what an earlier run reports late is stale.
+    task_runs: HashMap<String, String>,
     /// Tool calls started with `run_in_background`.
     bg_tools: HashSet<String>,
     /// The command each background shell call runs (its tool call id).
@@ -897,11 +901,39 @@ impl ClaudeStream {
                 self.refusal_noted = true;
                 sink.notice(s(v, "content").map(str::trim).filter(|c| !c.is_empty()).unwrap_or("Safeguards stopped this response"));
             }
+            // A task starts, or starts again: a finished subagent sent a
+            // message (SendMessage) runs anew under its task id, started by
+            // that call. Its row (the call that first started it, where its
+            // new messages land too) is running again.
+            "task_started" => {
+                let Some(task) = s(v, "task_id") else { return };
+                if let Some(run) = s(v, "run_id") {
+                    self.task_runs.insert(task.to_string(), run.to_string());
+                }
+                match (self.bg_by_task.get(task).cloned(), s(v, "tool_use_id")) {
+                    (Some(row), Some(by)) if row != by => {
+                        sink.send(AgentEvent::ToolUpdate { id: row, status: Some(ToolStatus::Running), output: None, diffs: Vec::new(), is_error: false, title: None });
+                    }
+                    (None, Some(by)) => {
+                        self.bg_by_task.insert(task.to_string(), by.to_string());
+                        // Going on in the background (an MCP call that took
+                        // long, a command sent there): what its call returns
+                        // now is only a placeholder, and it runs until its
+                        // notification.
+                        let background = v["is_backgrounded"].as_bool() == Some(true);
+                        if background {
+                            self.bg_tools.insert(by.to_string());
+                            sink.send(AgentEvent::ToolUpdate { id: by.to_string(), status: Some(ToolStatus::Running), output: None, diffs: Vec::new(), is_error: false, title: None });
+                        }
+                        sink.send(AgentEvent::ToolMeta { id: by.to_string(), duration_ms: None, background: background.then_some(true), agent_name: None, task_id: Some(task.to_string()) });
+                    }
+                    _ => {}
+                }
+            }
             "task_notification" => {
                 // `worker_restart`: neither finished nor failed.
-                if s(v, "reason") != Some("worker_restart") {
-                    let target = s(v, "tool_use_id").map(String::from).or_else(|| s(v, "task_id").and_then(|t| self.bg_by_task.get(t).cloned()));
-                    if let (Some(id), Some(status)) = (target, task_status(s(v, "status").unwrap_or("completed"))) {
+                if s(v, "reason") != Some("worker_restart") && !self.stale_run(v) {
+                    if let (Some(id), Some(status)) = (self.task_row(v), task_status(s(v, "status").unwrap_or("completed"))) {
                         let output = s(v, "summary").filter(|x| !x.is_empty()).map(String::from);
                         sink.send(AgentEvent::ToolUpdate { id, status: Some(status), output, diffs: Vec::new(), is_error: false, title: None });
                     }
@@ -909,7 +941,7 @@ impl ClaudeStream {
             }
             "task_updated" => {
                 let target = s(v, "task_id").and_then(|t| self.bg_by_task.get(t).cloned());
-                if let (Some(id), Some(status)) = (target, s(&v["patch"], "status").and_then(task_status).filter(|st| *st != ToolStatus::Running)) {
+                if let (Some(id), Some(status), false) = (target, s(&v["patch"], "status").and_then(task_status).filter(|st| *st != ToolStatus::Running), self.stale_run(v)) {
                     sink.send(AgentEvent::ToolUpdate { id, status: Some(status), output: None, diffs: Vec::new(), is_error: false, title: None });
                 }
             }
@@ -927,10 +959,10 @@ impl ClaudeStream {
             }
             // Progress and bookkeeping with no transcript effect: hook start /
             // progress, the compacting status, thinking-token estimates, task
-            // start / progress / live-set snapshots (completion arrives as
+            // progress and live-set snapshots (completion arrives as
             // task_notification), session state, checkpoints, command lists,
             // shutdown and control-request progress.
-            "hook_started" | "hook_progress" | "status" | "thinking_tokens" | "task_started" | "task_progress" | "background_tasks_changed" | "session_state_changed" | "files_persisted" | "commands_changed"
+            "hook_started" | "hook_progress" | "status" | "thinking_tokens" | "task_progress" | "background_tasks_changed" | "session_state_changed" | "files_persisted" | "commands_changed"
             | "worker_shutting_down" | "control_request_progress" => {}
             _ => sink.log(v.to_string()),
         }
@@ -1138,8 +1170,10 @@ impl ClaudeStream {
             let dur = m.get("totalDurationMs").and_then(|d| d.as_u64());
             let agent_name = s(m, "agentType").map(|a| a.to_string());
             let is_async = m.get("isAsync").and_then(|a| a.as_bool()).unwrap_or(false) || s(m, "status") == Some("async_launched");
-            if dur.is_some() || agent_name.is_some() || is_async {
-                sink.send(AgentEvent::ToolMeta { id: id.clone(), duration_ms: dur, background: is_async.then_some(true), agent_name });
+            // What later calls name the work by (a message to the subagent).
+            let task_id = s(m, "agentId").or_else(|| s(m, "backgroundTaskId")).map(String::from);
+            if dur.is_some() || agent_name.is_some() || is_async || task_id.is_some() {
+                sink.send(AgentEvent::ToolMeta { id: id.clone(), duration_ms: dur, background: is_async.then_some(true), agent_name, task_id });
             }
             if is_async && !is_error {
                 self.bg_tools.insert(id.clone());
@@ -1210,10 +1244,25 @@ impl ClaudeStream {
         }
     }
 
+    /// The row a task's report is about: the call that first started it
+    /// (a task run again was started by another call, a SendMessage, but
+    /// it's the same work), else the call the report names.
+    fn task_row(&self, v: &Value) -> Option<String> {
+        s(v, "task_id").and_then(|t| self.bg_by_task.get(t).cloned()).or_else(|| s(v, "tool_use_id").map(String::from))
+    }
+
+    /// A report from a run of the task that another run has since replaced.
+    fn stale_run(&self, v: &Value) -> bool {
+        match (s(v, "task_id"), s(v, "run_id")) {
+            (Some(t), Some(r)) => self.task_runs.get(t).is_some_and(|now| now != r),
+            _ => false,
+        }
+    }
+
     /// `<task-notification>` blocks report background work finishing.
     fn task_notifications(&mut self, text: &str, sink: &EventSink) {
         for n in parse_task_notifications(text) {
-            let target = n.tool_use_id.clone().or_else(|| n.task_id.as_ref().and_then(|t| self.bg_by_task.get(t).cloned()));
+            let target = n.task_id.as_ref().and_then(|t| self.bg_by_task.get(t).cloned()).or_else(|| n.tool_use_id.clone());
             let Some(target) = target else { continue };
             let Some(status) = task_status(n.status.as_deref().unwrap_or("completed")) else { continue };
             sink.send(AgentEvent::ToolUpdate { id: target, status: Some(status), output: n.summary.clone(), diffs: Vec::new(), is_error: false, title: None });
@@ -2338,6 +2387,81 @@ mod tests {
 
     fn final_status(ev: &[AgentEvent], id: &str) -> Option<ToolStatus> {
         ev.iter().rev().find_map(|e| match e { AgentEvent::ToolUpdate { id: i, status, .. } if i == id => *status, _ => None })
+    }
+
+    /// Shapes from Claude Code 2.1.332 (Haiku): a background subagent that
+    /// finished is sent a message (SendMessage) and runs again. The new run
+    /// keeps the task id with a new run id and is started by the SendMessage
+    /// call, while the subagent's messages still name the Agent call.
+    #[test]
+    fn a_subagent_messaged_after_it_finished_runs_again() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"t_agent","name":"Agent","input":{"description":"Echo test","subagent_type":"general-purpose","run_in_background":true,"prompt":"Reply ALPHA"}}]}}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"ab9","task_type":"local_agent","description":"Echo test"}]}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"ab9","run_id":"run1","tool_use_id":"t_agent","description":"Echo test","is_backgrounded":true,"task_type":"local_agent"}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_agent","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"ab9","description":"Echo test"}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t_agent","message":{"id":"s1","content":[{"type":"text","text":"ALPHA"}]}}"#,
+            r#"{"type":"system","subtype":"task_updated","task_id":"ab9","run_id":"run1","patch":{"status":"completed"}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"ab9","run_id":"run1","tool_use_id":"t_agent","status":"completed","summary":"ALPHA"}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"tool_use","id":"t_msg","name":"SendMessage","input":{"to":"ab9","message":"Reply BETA"}}]}}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"ab9","task_type":"local_agent","description":"Echo test"}]}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"ab9","run_id":"run2","tool_use_id":"t_msg","description":"Echo test","is_backgrounded":true,"task_type":"local_agent"}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_msg","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Resuming agent ab9\"}"}]}]},"tool_use_result":{"success":true,"resumedAgentId":"ab9"}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t_agent","message":{"id":"s2","content":[{"type":"text","text":"BETA"}]}}"#,
+            // A late report from the first run changes nothing now.
+            r#"{"type":"system","subtype":"task_updated","task_id":"ab9","run_id":"run1","patch":{"status":"failed"}}"#,
+        ];
+        let mut p = ClaudeStream::default();
+        let ev = collect(&mut p, &lines);
+        assert_eq!(final_status(&ev, "t_agent"), Some(ToolStatus::Running), "the subagent runs again");
+        assert_eq!(final_status(&ev, "t_msg"), Some(ToolStatus::Completed), "the message itself went through");
+        assert!(ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, task_id: Some(t), .. } if id == "t_agent" && t == "ab9")));
+        let done = [
+            r#"{"type":"system","subtype":"task_updated","task_id":"ab9","run_id":"run2","patch":{"status":"completed"}}"#,
+            r#"{"type":"system","subtype":"task_notification","task_id":"ab9","run_id":"run2","tool_use_id":"t_msg","status":"completed","summary":"BETA"}"#,
+        ];
+        let ev2 = collect(&mut p, &done);
+        assert_eq!(final_status(&ev2, "t_agent"), Some(ToolStatus::Completed), "its own row finishes, not the message's");
+        assert_eq!(final_status(&ev2, "t_msg"), None);
+
+        // Recorded: one row, both runs' replies in it, closed with the second.
+        let mut s = lary_core::Session::new(AgentKind::ClaudeCode, None);
+        s.push(lary_core::Message::user_text("echo"));
+        let mut rec = crate::engine::TurnRecorder::begin(&mut s, AgentKind::ClaudeCode, None, None);
+        for e in ev.iter().chain(ev2.iter()) {
+            rec.apply(&mut s, e);
+        }
+        let row = lary_core::lsf::find_task(&s.messages, "ab9").expect("the Agent call is the task's row");
+        assert_eq!(row.id, "t_agent");
+        assert_eq!(row.status, ToolStatus::Completed);
+        assert_eq!(row.output.as_deref(), Some("BETA"));
+        let said = row.subagent.iter().map(|m| m.text()).collect::<Vec<_>>().join(" ");
+        assert!(said.find("ALPHA").zip(said.find("BETA")).is_some_and(|(a, b)| a < b), "both runs' replies, in order: {said}");
+        assert_eq!(row.task_label().as_deref(), Some("Echo test"));
+    }
+
+    /// A subagent run again in a later turn is closed with that turn, even
+    /// if its own report never comes.
+    #[test]
+    fn a_revived_row_from_an_earlier_turn_closes_with_the_turn() {
+        let mut s = lary_core::Session::new(AgentKind::ClaudeCode, None);
+        s.push(lary_core::Message::user_text("first"));
+        let mut rec = crate::engine::TurnRecorder::begin(&mut s, AgentKind::ClaudeCode, None, None);
+        rec.apply(&mut s, &AgentEvent::ToolStart { tool: claude_tool("t_agent".into(), "Agent", json!({"description": "Echo test"})) });
+        rec.apply(&mut s, &AgentEvent::ToolUpdate { id: "t_agent".into(), status: Some(ToolStatus::Completed), output: Some("ALPHA".into()), diffs: vec![], is_error: false, title: None });
+        rec.apply(&mut s, &AgentEvent::Done { ok: true, stop_reason: None });
+        let first = lary_core::lsf::find_tool_deep_mut(&mut s.messages, "t_agent").unwrap().duration_ms;
+        assert!(first.is_some());
+        s.push(lary_core::Message::user_text("again"));
+        let mut rec = crate::engine::TurnRecorder::begin(&mut s, AgentKind::ClaudeCode, None, None);
+        rec.apply(&mut s, &AgentEvent::ToolUpdate { id: "t_agent".into(), status: Some(ToolStatus::Running), output: None, diffs: vec![], is_error: false, title: None });
+        let row = lary_core::lsf::find_tool_deep_mut(&mut s.messages, "t_agent").unwrap();
+        assert!(row.is_active() && row.duration_ms.is_none(), "running again, its time going on");
+        rec.apply(&mut s, &AgentEvent::Done { ok: false, stop_reason: None });
+        let row = lary_core::lsf::find_tool_deep_mut(&mut s.messages, "t_agent").unwrap();
+        assert_eq!(row.status, ToolStatus::Cancelled);
+        assert!(row.duration_ms >= first);
     }
 
     /// Captured from Claude Code 2.1.310, `--permission-mode auto`, with

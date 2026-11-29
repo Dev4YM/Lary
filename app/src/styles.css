@@ -1015,7 +1015,12 @@ html.dragging-chat, html.dragging-chat * { cursor: grabbing !important; user-sel
 
 /* Agent + model picker: a search box, a rail of icons (the favorites, then
    each harness) and the chosen tab's models in groups. */
-.menu.model-picker { --menu-max: 420px; width: 440px; height: 420px; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+/* The picker's card hangs beside it (see `.mp-card`): the picker itself
+   doesn't clip, its body does (over the overflow menus get set inline when
+   placed: its list scrolls, never the picker). */
+.menu.model-picker { --menu-max: 420px; width: 440px; height: 420px; padding: 0; display: flex; flex-direction: column; overflow: visible !important; }
+.model-picker .mp-body { border-radius: 0 0 var(--r-md) var(--r-md); overflow: hidden; }
+.mp-group .gi { display: inline-flex; align-self: center; width: 14px; justify-content: center; color: var(--fg-3); }
 .mp-search { display: flex; align-items: center; gap: var(--sp-4); height: 42px; padding: 0 var(--sp-5); border-bottom: 1px solid var(--border); color: var(--fg-3); flex-shrink: 0; }
 .mp-search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-size: var(--ui-md); color: var(--fg); user-select: text; }
 .mp-search input::placeholder { color: var(--fg-3); }
@@ -1032,18 +1037,10 @@ html.dragging-chat, html.dragging-chat * { cursor: grabbing !important; user-sel
 .mp-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-4) var(--sp-3) var(--sp-1); background: var(--card-2); font-size: var(--ui-xs); font-weight: 500; color: var(--fg-3); }
 .mp-group .sub { font-weight: 400; color: var(--fg-4); font-variant-numeric: tabular-nums; }
 .mp-empty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: 40px var(--sp-5); text-align: center; font-size: var(--ui-sm); color: var(--fg-3); }
-.mp-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 8px 6px; position: sticky; top: -4px; background: var(--card-2); z-index: 1; }
-.mp-head .nm { font-size: var(--ui-sm); font-weight: 600; color: var(--fg); }
-.mp-head .sub { font-size: var(--ui-xs); color: var(--fg-3); }
 .mp-row { height: 34px !important; font-size: var(--ui-md); }
 .mp-row .lg { color: var(--fg-3); }
 .mp-row.checked .mp-label { font-weight: 500; }
 /* A model's star: shown on hover, and always once it's a favorite. */
-.mp-star { display: none; width: 20px; height: 20px; flex-shrink: 0; align-items: center; justify-content: center; border-radius: var(--r-sm); color: var(--fg-3); }
-.mp-star:hover { background: var(--chip); color: var(--fg); }
-.mp-row:hover .mp-star, .mp-star.on { display: inline-flex; }
-.mp-star.on { color: var(--amber); }
-.mp-star.on svg { fill: currentColor; }
 @media (max-width: 400px) {
   .menu.model-picker { width: calc(100vw - 16px); height: min(420px, 80vh); }
 }
@@ -1132,6 +1129,75 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .mp-row .mp-meta { font-size: var(--ui-xs); color: var(--fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .mp-row .check { margin-left: 0; padding-left: 2px; width: 15px; flex-shrink: 0; }
 @media (max-width: 620px) { .mp-row .mp-meta { display: none; } }
+
+/* The model's card beside the picker: the model pointed at (or in use),
+   its plan, its reasoning and options. Placed by the picker's script, never
+   over the picker: beside it where it fits, else above or below (scrolling
+   when the room there is shorter than it); hidden until then. */
+.mp-card { position: absolute; top: 0; width: 300px; display: flex; flex-direction: column; background: var(--card-2); border-radius: var(--r-md); box-shadow: var(--shadow-pop);
+  font-size: var(--ui-sm); color: var(--fg-2); cursor: default; visibility: hidden; translate: var(--mc-dx, 0px) var(--mc-dy, 0px); max-height: var(--mc-max, none); }
+.mp-card.capped { overflow-y: auto; }
+.mp-card.capped > * { flex-shrink: 0; }
+.mp-wrap { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.mp-card.left { right: calc(100% + 8px); visibility: visible; }
+.mp-card.right { left: calc(100% + 8px); visibility: visible; }
+.mp-card.above { top: auto; bottom: calc(100% + 8px); right: 0; visibility: visible; }
+.mp-card.below { top: calc(100% + 8px); right: 0; visibility: visible; }
+/* The gap to the picker is the card's too, along the picker's whole height:
+   leaving the list toward the card (from any row) keeps the model. */
+.mp-card::after { content: ""; position: absolute; }
+.mp-card.left::after { top: 0; height: 420px; left: 100%; width: 9px; }
+.mp-card.right::after { top: 0; height: 420px; right: 100%; width: 9px; }
+.mp-card.above::after { left: 0; right: 0; top: 100%; height: 9px; }
+.mp-card.below::after { left: 0; right: 0; bottom: 100%; height: 9px; }
+.mc-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px; }
+.mc-head .lg { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; flex-shrink: 0; color: var(--fg-2); }
+.mc-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mc-title .nm { font-size: var(--ui-md); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-title .sub { font-size: var(--ui-xs); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-using { display: inline-flex; color: var(--accent-c, var(--blue)); }
+.mc-facts { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 10px; }
+.mc-fact { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.mc-fact .k { flex: 1; min-width: 0; color: var(--fg-3); }
+.mc-fact .v { color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+.mc-cells { display: inline-flex; gap: 2px; }
+.mc-cells .c { width: 3px; height: 10px; border-radius: 1px; background: color-mix(in srgb, var(--fg-3) 28%, transparent); }
+.mc-cells .c.on { background: var(--fg-2); }
+.mc-cells.low .c.on { background: var(--amber); }
+.mc-accts { align-items: flex-start; padding-top: 2px; }
+.mc-accts .k { padding-top: 3px; }
+.mc-acct-list { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 72%; }
+.mc-settings { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 8px; border-top: 1px solid var(--border); }
+.mc-label { display: flex; align-items: baseline; gap: 8px; color: var(--fg-3); }
+.mc-label .v { margin-left: auto; color: var(--fg); font-weight: 500; }
+.mc-reset { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 18px; align-self: center; border-radius: var(--r-xs); color: var(--fg-3); }
+.mc-reset:hover { background: var(--hover); color: var(--fg); }
+/* Reasoning: the bar fills to the level picked and its knob glides there. */
+.mc-slider { --k: 10px; position: relative; height: 30px; margin-bottom: 4px; border-radius: var(--r-md); background: var(--chip); overflow: hidden; }
+.mc-slider .fill { position: absolute; left: 0; top: 0; bottom: 0; width: calc((100% - var(--k)) * var(--p) + var(--k));
+  background: radial-gradient(circle, color-mix(in srgb, #fff 34%, transparent) 0.7px, transparent 1.2px) 0 0 / 4px 4px,
+    linear-gradient(90deg, color-mix(in srgb, var(--accent-c, var(--blue)) 55%, var(--chip)), var(--accent-c, var(--blue)));
+  transition: width var(--t-3) var(--ease); }
+.mc-slider .ticks { position: absolute; inset: 0; pointer-events: none; }
+.mc-slider .tick { position: absolute; top: 50%; left: calc((100% - var(--k)) * var(--t) + var(--k) / 2 - 1px); width: 2px; height: 8px; margin-top: -4px; border-radius: 1px;
+  background: color-mix(in srgb, var(--fg-3) 50%, transparent); }
+.mc-slider .tick.under { background: color-mix(in srgb, #fff 45%, transparent); }
+.mc-slider .knob { position: absolute; top: 3px; bottom: 3px; width: var(--k); left: calc((100% - var(--k)) * var(--p)); border-radius: 3px; background: var(--fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: left var(--t-3) var(--ease); pointer-events: none; }
+.mc-slider .stops { position: absolute; inset: 0; display: flex; }
+.mc-slider .stop { flex: 1; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.mc-seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--chip); }
+.mc-seg button { flex: 1; height: 24px; border-radius: var(--r-sm); font-size: var(--ui-xs); color: var(--fg-2); }
+.mc-seg button:hover { color: var(--fg); }
+.mc-seg button.on { background: var(--card-2); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.mc-opt { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0; border: 0; background: none; text-align: left; color: var(--fg-2); }
+.mc-opt > span:first-of-type { flex: 1; }
+.mc-opt:hover { color: var(--fg); }
+.mc-opt .toggle { pointer-events: none; }
+.mc-fav { display: flex; align-items: center; justify-content: center; gap: 6px; height: 30px; margin: 2px 8px 8px; border-radius: var(--r-md); background: var(--chip); color: var(--fg-2); }
+.mc-fav:hover { background: var(--hover); color: var(--fg); }
+.mc-fav.on svg { color: var(--amber); fill: currentColor; }
+.app.no-motion .mc-slider .fill, .app.no-motion .mc-slider .knob { transition: none; }
 
 /* Settings → Models: the registry. */
 .mr-meta { font-size: var(--ui-xs); color: var(--fg-3); font-weight: 400; }
@@ -2073,18 +2139,6 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 
 /* A model's Edit button (on hover, or while its menu is open) and its
    properties menu: context, effort, options. */
-.mp-edit-btn { display: none; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: var(--r-md); font-size: var(--ui-xs); color: var(--fg-2); flex-shrink: 0; }
-.mp-edit-btn:hover { background: var(--chip); color: var(--fg); }
-.mp-row:hover .mp-edit-btn, .mp-row.editing .mp-edit-btn { display: inline-flex; }
-.mp-row:hover .mp-meta, .mp-row.editing .mp-meta { display: none; }
-.mp-row.editing { background: var(--hover); }
-.mp-edit-backdrop { position: fixed; inset: 0; z-index: 59; pointer-events: none; }
-.menu.mp-edit { position: fixed; z-index: 60; min-width: 190px; animation: menu-in var(--t-1) var(--ease); }
-.mp-edit .menu-item { height: 28px; }
-.mp-edit .menu-item .check { margin-left: auto; }
-.mp-edit .menu-item.static { cursor: default; }
-.mp-edit .menu-item.static:hover { background: none; }
-.mp-edit .toggle.sm { margin-left: auto; pointer-events: none; }
 
 /* The agent's modes beside the environment; blue when off their default. */
 .mode-chip.changed, .mode-chip.changed:hover { color: var(--blue); }
@@ -2117,7 +2171,6 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 .env-note { display: flex; align-items: center; gap: 6px; margin: 4px 4px 2px; padding: 7px 6px 3px; border-top: 1px solid var(--border); font-size: var(--ui-xs); color: var(--fg-3); }
 
 /* Reset: an icon of its own beside Edit. */
-.mp-edit-btn.mp-reset { padding: 0; width: 20px; justify-content: center; }
 
 /* The sidebar's profile row opens the profile. */
 .side-me { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border-radius: var(--r-md); padding: 2px 6px 2px 2px; margin-left: -2px; text-align: left; }
@@ -2137,8 +2190,6 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 .ad-sec .set-card { margin: 0; }
 
 /* The model picker's logins: which account the chat runs as. */
-.mp-accounts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 8px 8px; }
-.mp-accounts .lbl { font-size: var(--ui-xs); color: var(--fg-3); margin-right: 2px; }
 .mp-acct { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--r-sm); border: 1px solid var(--border); font-size: var(--ui-xs); color: var(--fg-2); }
 .mp-acct:hover { background: var(--hover); color: var(--fg); }
 .mp-acct.on { background: var(--selected); color: var(--fg); border-color: var(--border-2); }

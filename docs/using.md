@@ -105,22 +105,26 @@ onto the chat area:
 - A chat running in the agent's own app (a terminal, an IDE) shows the
   stop button as it would while running, but disabled: reply and stop it
   there, or here once it finishes.
-- The model picker has a search box, a rail of icons (★ Favorites, then
-  each of your enabled harnesses) and the chosen one's models; typing
-  searches every model. Star a model to keep it under Favorites. A model's
-  **Edit** shows its options (context size, reasoning effort, speed).
+- The model picker has a search box and one list of every enabled
+  harness's models, your favorites first. A rail of icons beside it
+  (★ Favorites, then each harness) follows the list as it scrolls, and a
+  click on one takes the list there; typing searches every model. Beside
+  the picker, a card shows the model you point at (or the one in use):
+  its context, output and price, what's left of the plan's windows, the
+  accounts the chat can run as, and its options, with reasoning effort as
+  a slider, context size, **Fast** and **Ultracode**, and **Add to
+  favorites**. Changing an option on a model not in use switches to it.
   Claude Code's models are listed by their real versions (Opus 5.5,
   Sonnet 5.5, …), and its **Default** row names the model the chat's
   account really gets. Codex's efforts end with **Ultra** where it offers
-  it, and Pi's models take a thinking level. Under Options:
+  it, and Pi's models take a thinking level.
   **Fast** (the same model, faster, at a higher price) is a switch on
   Claude Code's Fable 5.2, Opus 5.5 and Opus 5 and on Codex's models with a
   Fast tier, and **Ultracode** is a switch on Claude Code's models (not
   Haiku): big tasks run as workflows of many agents in the background, at
   whatever effort you picked, using much more of your plan. The picker
-  shows it beside the model ("Opus 5.5 High · Ultracode"). The
-  accounts the chat can run as sit above the models, and the gear at the
-  bottom of the rail opens that harness's models in Settings.
+  shows it beside the model ("Opus 5.5 High · Ultracode"). The gear at
+  the bottom of the rail opens the harnesses' models in Settings.
 - `@` opens on what you can mention: **Files** (browse the project's
   folders, or add a whole folder), **Chats**, Claude Code's agents (to
   **Run as** or as **Subagents**) and the **Git diff**. Typing searches all

@@ -156,9 +156,9 @@ chat runs.
 
 Each reply records the model the agent reported running; when that isn't
 the one picked (a plan without it, a limit reached, a fallback), the reply
-says so. A model's
-**Edit** sets its options where the agent has them: reasoning effort,
-context size (for example Cursor's 256K / 500K variants), speed. You can add
+says so. The picker's card on a model sets its options where the agent
+has them: reasoning effort, context size (for example Cursor's 256K /
+500K variants), speed. You can add
 your own models, on the agent's own service or served by one of its API
 accounts.
 

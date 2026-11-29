@@ -1282,8 +1282,8 @@ pub fn Composer(
                                     let two = !sg.desc.is_empty();
                                     let cls = format!("menu-item mm-row{}{}", if two { " two" } else { "" }, if i == hl_i { " hl" } else { "" });
                                     rsx! {
-                                        if show_head { div { key: "h-{i}", class: "menu-label", "{sg.group}" } }
-                                        button { key: "{i}", class: "{cls}",
+                                        if show_head { div { class: "menu-label", "{sg.group}" } }
+                                        button { class: "{cls}",
                                             onmouseenter: move |_| hl.set(i),
                                             onmousedown: move |e| { e.prevent_default(); apply(sg2.clone(), sid.clone()); },
                                             span { class: "ic",
@@ -1759,11 +1759,12 @@ Effort: {}", c.efforts.iter().map(|e| lary_agents::models::effort_label(e)).coll
     rows
 }
 
-/// Agent + model picker: a search box, a rail of icons (the favorites, then
-/// each harness) and the chosen tab's models beside it; typing searches every
-/// model each harness offers. A model's star keeps it in the favorites and
-/// its Edit button opens its properties (context, effort, Fast). Fixed size
-/// so it never jumps while you browse.
+/// Agent + model picker. One list: the favorites first, then every model
+/// each harness offers, by harness; a rail of icons beside it follows the
+/// list as it scrolls (and takes it to a harness on a click); typing
+/// searches them all. Beside it, a card on the model the pointer is on (or
+/// the one in use): what it is, the plan it runs on, its reasoning, its
+/// options, and its place in the favorites. Fixed size so it never jumps.
 #[component]
 fn ModelPicker(
     open: Signal<bool>,
@@ -1787,123 +1788,115 @@ fn ModelPicker(
 ) -> Element {
     let app = use_app();
     let mut query = use_signal(String::new);
-    // The rail's tab: a harness, or the favorites (`None`).
-    let mut browse = use_signal(|| Some(agent.clone()));
-    // The model whose properties are open (agent, id, where its Edit was).
-    let mut edit = use_signal(|| None::<(AgentKind, String, f64, f64)>);
+    // The model the card shows: the one the pointer was on last (agent,
+    // model), else the one in use.
+    let mut shown = use_signal(|| None::<(AgentKind, Option<String>)>);
+    // Each time the pointer leaves or comes back: a pending "back to the
+    // model in use" only goes ahead if nothing happened since.
+    let mut away = use_signal(|| 0u64);
+    // Each row entered: only the last one, rested on, is shown.
+    let mut rest = use_signal(|| 0u64);
     let is_open = open();
-    let a0 = agent.clone();
-    use_effect(use_reactive!(|is_open| {
-        if is_open {
-            browse.set(Some(a0.clone()));
-            query.set(String::new());
-        }
-        edit.set(None);
-    }));
-    // Beside its Edit button: to the right when there's room, else to the
-    // left, never over the button.
-    let edit_at = edit().map(|(_, _, x, y)| (x, y));
-    use_effect(use_reactive!(|edit_at| {
-        if edit_at.is_some() {
-            document::eval(
-                "requestAnimationFrame(() => { const m = document.getElementById('mp-edit'); const b = document.querySelector('.mp-row.editing .mp-edit-btn:not(.mp-reset)'); if (!m || !b) return;
-                  const r = b.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, pad = 8;
-                  m.style.maxHeight = (vh - pad * 2) + 'px';
-                  const w = m.offsetWidth, h = Math.min(m.scrollHeight, vh - pad * 2);
-                  let left = r.right + 8; if (left + w > vw - pad) left = r.left - w - 8;
-                  let top = r.top - 10; if (top + h > vh - pad) top = vh - pad - h;
-                  m.style.left = Math.max(pad, left) + 'px'; m.style.top = Math.max(pad, top) + 'px'; });",
-            );
-        }
-    }));
     let agents = pickable_agents(&app, &agent);
+    {
+        let (ks, in_chat, acct) = (agents.iter().map(|(k, _, _)| k.clone()).collect::<Vec<_>>(), agent.clone(), account.clone());
+        use_effect(use_reactive!(|is_open| {
+            if !is_open {
+                return;
+            }
+            query.set(String::new());
+            shown.set(None);
+            // Every harness's list, each read again when a few minutes old
+            // (the chat's for its own account).
+            for k in &ks {
+                let a = if *k == in_chat { acct.clone() } else { None };
+                app.refresh_models_for(k, a.as_deref());
+            }
+            document::eval(PICKER_JS);
+        }));
+    }
     let q = query.read().trim().to_lowercase();
-    let tab = browse();
-    let cur = tab.clone().unwrap_or_else(|| agent.clone());
-    let cur_meta = agents.iter().find(|(k, _, _)| *k == cur).cloned();
-    // Opened on a harness whose list is a few minutes old: read it again
-    // (for the chat's account), as its settings page does.
-    let browsed = browse().unwrap_or_else(|| agent.clone());
-    let (acct, in_chat) = (account.clone(), agent.clone());
-    use_effect(use_reactive!(|is_open, browsed| {
-        if is_open {
-            // The chat's own account for its harness; another harness's default.
-            let a = if browsed == in_chat { acct.clone() } else { None };
-            app.refresh_models_for(&browsed, a.as_deref());
-        }
-    }));
+    let acct_for = |k: &AgentKind| if *k == agent { account.clone() } else { None };
     // The family in use (Cursor stores a variant of it).
     let now = crate::agent_models::resolve_for(&app, &agent, account.as_deref(), model.as_deref(), effort.as_deref());
-    let in_use = |row: &Option<String>| -> bool {
-        match (row, &model) {
-            (None, None) => true,
-            (Some(r), Some(m)) => r == m || now.family.as_deref() == Some(r.as_str()),
-            _ => false,
-        }
-    };
-    let results: Vec<(AgentKind, String, PickRow)> = if q.is_empty() {
-        Vec::new()
-    } else {
-        let mut v = Vec::new();
-        for (k, name, _) in agents.iter() {
-            let agent_hit = name.to_lowercase().contains(&q);
-            for row in pick_rows(&app, k, if *k == agent { account.as_deref() } else { None }, true) {
-                let raw = row.id.clone().unwrap_or_default().to_lowercase();
-                if agent_hit || row.label.to_lowercase().contains(&q) || raw.contains(&q) {
-                    v.push((k.clone(), name.clone(), row));
-                }
-            }
-        }
-        v.truncate(200);
-        v
-    };
-    let typed = query.read().trim().to_string();
-    let cur_name = cur_meta.as_ref().map(|m| m.1.clone()).unwrap_or_else(|| cur.display_name().to_string());
-    // The model in use and its effort and speed (its Edit menu checks them).
     let family = now.family.clone().or(now.model.clone());
-    let (cur_effort, cur_fast, cur_context) = (now.effort.clone(), now.fast || fast, now.context.clone());
-    let cur_choices = crate::agent_models::choices(&app, &cur);
-    let editable = |id: &Option<String>| -> bool {
-        id.as_ref().and_then(|id| cur_choices.iter().find(|c| &c.id == id)).is_some_and(|c| !c.efforts.is_empty() || c.fast || c.context.is_some() || c.params.is_some())
-    };
-    // A row's star: in the favorites or not (the default row can't be).
-    let star = move |k: AgentKind, id: Option<String>| {
-        if let Some(m) = id {
-            app.update_config(move |c| c.settings.toggle_favorite(&k, &m));
-        }
+    let in_use = |k: &AgentKind, row: &Option<String>| -> bool {
+        *k == agent
+            && match (row, &model) {
+                (None, None) => true,
+                (Some(r), Some(m)) => r == m || family.as_deref() == Some(r.as_str()),
+                _ => false,
+            }
     };
     let favorites = app.config.read().settings.favorite_models.clone();
-    let starred = |k: &AgentKind, id: &Option<String>| id.as_ref().is_some_and(|m| favorites.iter().any(|f| &f.agent == k && &f.model == m));
-    // Favorites, under the harness that runs each.
-    let fav_groups: Vec<(AgentKind, String, Vec<PickRow>)> = {
-        let mut out: Vec<(AgentKind, String, Vec<PickRow>)> = Vec::new();
-        for (k, name, _) in agents.iter() {
-            let mine: Vec<&lary_core::FavoriteModel> = favorites.iter().filter(|f| &f.agent == k).collect();
-            if mine.is_empty() {
-                continue;
+    let name_of = |k: &AgentKind| agents.iter().find(|(a, _, _)| a == k).map(|(_, n, _)| n.clone()).unwrap_or_else(|| k.display_name().to_string());
+    // The favorites, first: each with the harness that runs it.
+    let fav_rows: Vec<(AgentKind, PickRow)> = favorites
+        .iter()
+        .filter(|f| agents.iter().any(|(k, _, _)| *k == f.agent))
+        .map(|f| {
+            let row = pick_rows(&app, &f.agent, acct_for(&f.agent).as_deref(), true).into_iter().find(|r| r.id.as_deref() == Some(f.model.as_str())).unwrap_or_else(|| PickRow {
+                id: Some(f.model.clone()),
+                label: f.model.clone(),
+                note: String::new(),
+                meta: String::new(),
+                tip: f.model.clone(),
+                logo_id: Some(f.model.clone()),
+            });
+            (f.agent.clone(), row)
+        })
+        .collect();
+    // Every harness's models (search: everything each offers, matching).
+    let sections: Vec<(AgentKind, String, String, Vec<PickRow>)> = agents
+        .iter()
+        .map(|(k, name, sub)| {
+            let rows = pick_rows(&app, k, acct_for(k).as_deref(), !q.is_empty());
+            let rows: Vec<PickRow> = if q.is_empty() {
+                rows
+            } else {
+                let agent_hit = name.to_lowercase().contains(&q);
+                rows.into_iter().filter(|r| agent_hit || r.label.to_lowercase().contains(&q) || r.id.clone().unwrap_or_default().to_lowercase().contains(&q)).collect()
+            };
+            (k.clone(), name.clone(), sub.clone(), rows)
+        })
+        .filter(|(_, _, _, rows)| !rows.is_empty())
+        .collect();
+    let first_hit = sections.first().and_then(|(k, _, _, rows)| rows.first().map(|r| (k.clone(), r.id.clone())));
+    let typed = query.read().trim().to_string();
+    let cur_name = name_of(&agent);
+    // A row the pointer rests on takes the card (a tenth of a second): one
+    // only passed over on the way to the card doesn't.
+    let hover = move |k: AgentKind, id: Option<String>| {
+        let mut gen = rest;
+        *gen.write() += 1;
+        let g = *gen.peek();
+        spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+            let mut s = shown;
+            if *rest.peek() == g && s.peek().as_ref() != Some(&(k.clone(), id.clone())) {
+                s.set(Some((k, id)));
             }
-            let all = pick_rows(&app, k, if *k == agent { account.as_deref() } else { None }, true);
-            let rows: Vec<PickRow> = mine
-                .iter()
-                .map(|f| {
-                    all.iter().find(|r| r.id.as_deref() == Some(f.model.as_str())).cloned().unwrap_or_else(|| PickRow {
-                        id: Some(f.model.clone()),
-                        label: f.model.clone(),
-                        note: String::new(),
-                        meta: String::new(),
-                        tip: f.model.clone(),
-                        logo_id: Some(f.model.clone()),
-                    })
-                })
-                .collect();
-            out.push((k.clone(), name.clone(), rows));
-        }
-        out
+        });
     };
-    let fav = tab.is_none();
-    let sub_now = cur_meta.as_ref().map(|m| m.2.clone()).unwrap_or_default();
+    // The card's model.
+    let (dk, did) = shown().unwrap_or_else(|| (agent.clone(), model.clone().or_else(|| family.clone()).filter(|_| model.is_some())));
     rsx! {
         Dropdown { open, up, right: true, class: "model-picker",
+          // Left (the card included), the card shows the model in use again,
+          // a moment later: on the way to the card from a row below its foot
+          // the pointer is outside for a moment, and comes back in time.
+          div { class: "mp-wrap",
+            onmouseenter: move |_| *away.write() += 1,
+            onmouseleave: move |_| {
+                *away.write() += 1;
+                let gen = *away.peek();
+                spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    if *away.peek() == gen && shown.peek().is_some() {
+                        shown.set(None);
+                    }
+                });
+            },
             div { class: "mp-search",
                 Icon { i: I::Search, size: 12 }
                 input {
@@ -1913,14 +1906,13 @@ fn ModelPicker(
                     spellcheck: "false",
                     oninput: move |e| query.set(e.value()),
                     onkeydown: {
-                        let cur = cur.clone();
-                        let first = results.first().cloned();
+                        let (first, cur) = (first_hit.clone(), agent.clone());
                         move |e: KeyboardEvent| {
                             if e.key() == Key::Enter {
                                 e.prevent_default();
                                 match &first {
-                                    Some((k, _, row)) => onpick.call((k.clone(), row.id.clone())),
-                                    None => {
+                                    Some((k, id)) if !query.read().trim().is_empty() => onpick.call((k.clone(), id.clone())),
+                                    _ => {
                                         let t = query.read().trim().to_string();
                                         if !t.is_empty() {
                                             onpick.call((cur.clone(), Some(t)));
@@ -1933,23 +1925,22 @@ fn ModelPicker(
                 }
             }
             div { class: "mp-body",
-                // The rail: favorites, then each harness by its icon.
-                div { class: "mp-rail",
-                    button { class: if fav && q.is_empty() { "mp-agent mp-tab on" } else { "mp-agent mp-tab" }, title: "Favorites",
-                        onclick: move |_| { browse.set(None); query.set(String::new()); },
-                        Icon { i: I::Star, size: 17, stroke: 1.5 }
+                // The rail: the favorites, then each harness. It follows the
+                // list as it scrolls; a click takes the list there.
+                div { class: "mp-rail", onmouseenter: move |_| *rest.write() += 1,
+                    if !fav_rows.is_empty() && q.is_empty() {
+                        button { class: "mp-agent mp-tab", "data-sec": "fav", title: "Favorites",
+                            Icon { i: I::Star, size: 17, stroke: 1.5 }
+                        }
+                        div { class: "mp-rail-sep" }
                     }
-                    div { class: "mp-rail-sep" }
-                    for (k, name, sub) in agents.clone() {
+                    for (k, name, sub, _) in sections.iter().cloned() {
                         {
-                            let on = !fav && k == cur && q.is_empty();
                             let using = k == agent;
-                            let k1 = k.clone();
                             let logo = agent_logo(&k);
                             let tip = if using { format!("{name} · in use") } else if sub.is_empty() { name.clone() } else { format!("{name} · {sub}") };
                             rsx! {
-                                button { key: "{k.id()}", class: if on { "mp-agent mp-tab on" } else { "mp-agent mp-tab" }, title: "{tip}",
-                                    onclick: move |_| { browse.set(Some(k1.clone())); query.set(String::new()); },
+                                button { key: "{k.id()}", class: "mp-agent mp-tab", "data-sec": "{k.id()}", title: "{tip}",
                                     if let Some(svg) = logo { Logo { svg, size: 18 } } else { Icon { i: I::Bot, size: 17 } }
                                     if using { span { class: "mp-using" } }
                                 }
@@ -1959,7 +1950,7 @@ fn ModelPicker(
                     div { class: "grow" }
                     button { class: "mp-agent mp-tab", title: "Manage {cur_name} models",
                         onclick: {
-                            let k = cur.clone();
+                            let k = agent.clone();
                             move |_| {
                                 let mut o = open;
                                 o.set(false);
@@ -1970,27 +1961,52 @@ fn ModelPicker(
                     }
                 }
                 div { class: "mp-list",
-                    if !q.is_empty() {
-                        // Search: every model each harness offers, by harness.
-                        for (gk, gname) in agents.iter().filter(|(k, _, _)| results.iter().any(|(rk, _, _)| rk == k)).map(|(k, n, _)| (k.clone(), n.clone())) {
-                            div { key: "h-{gk.id()}", class: "mp-group", "{gname}" }
-                            for (k, _, row) in results.iter().filter(|(rk, _, _)| *rk == gk).cloned() {
-                                PickRowItem { key: "{k.id()}-{row.id.clone().unwrap_or_default()}",
-                                    agent: k.clone(), row: row.clone(),
-                                    checked: k == agent && in_use(&row.id), starred: starred(&k, &row.id),
-                                    can_edit: false, editing: false, reset: false,
-                                    onpick: { let (k, id) = (k.clone(), row.id.clone()); move |_| onpick.call((k.clone(), id.clone())) },
-                                    onstar: { let (k, id) = (k.clone(), row.id.clone()); move |_| star(k.clone(), id.clone()) },
-                                    onedit: move |_| {},
-                                    onreset: move |_| {},
+                    if !fav_rows.is_empty() && q.is_empty() {
+                        div { class: "mp-group", "data-sec": "fav",
+                            span { class: "gi", Icon { i: I::Star, size: 12, stroke: 1.6 } }
+                            "Favorites"
+                        }
+                        for (k, row) in fav_rows.clone() {
+                            {
+                                let (k1, k2, m1, m2) = (k.clone(), k.clone(), row.id.clone(), row.id.clone());
+                                let note = if k == agent { String::new() } else { name_of(&k) };
+                                rsx! {
+                                    PickRowItem { key: "fav-{k.id()}-{row.id.clone().unwrap_or_default()}",
+                                        agent: k.clone(), row: PickRow { note, ..row.clone() },
+                                        checked: in_use(&k, &row.id),
+                                        onpick: move |_| onpick.call((k1.clone(), m1.clone())),
+                                        onhover: move |_| hover(k2.clone(), m2.clone()),
+                                    }
                                 }
                             }
                         }
-                        if results.is_empty() {
+                    }
+                    for (k, name, sub, rows) in sections.iter().cloned() {
+                        div { key: "h-{k.id()}", class: "mp-group", "data-sec": "{k.id()}",
+                            span { class: "gi", if let Some(svg) = agent_logo(&k) { Logo { svg, size: 12 } } else { Icon { i: I::Bot, size: 12 } } }
+                            "{name}"
+                            if !sub.is_empty() { span { class: "sub", "{sub}" } }
+                        }
+                        for row in rows {
+                            {
+                                let (k1, k2, m1, m2) = (k.clone(), k.clone(), row.id.clone(), row.id.clone());
+                                rsx! {
+                                    PickRowItem { key: "{k.id()}-{row.id.clone().unwrap_or_else(|| \"default\".into())}",
+                                        agent: k.clone(), row: row.clone(),
+                                        checked: in_use(&k, &row.id),
+                                        onpick: move |_| onpick.call((k1.clone(), m1.clone())),
+                                        onhover: move |_| hover(k2.clone(), m2.clone()),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !q.is_empty() {
+                        if sections.is_empty() {
                             div { class: "mp-empty", "No models match." }
                         }
                         {
-                            let k = cur.clone();
+                            let k = agent.clone();
                             let t = typed.clone();
                             rsx! {
                                 button { class: "menu-item mp-row mp-use",
@@ -2000,89 +2016,294 @@ fn ModelPicker(
                                 }
                             }
                         }
-                    } else if fav {
-                        if fav_groups.is_empty() {
-                            div { class: "mp-empty",
-                                Icon { i: I::Star, size: 16, stroke: 1.5 }
-                                span { "Star a model to keep it here." }
-                            }
+                    }
+                }
+            }
+            // Reaching the card: a row only passed over on the way stays out.
+            div { onmouseenter: move |_| *rest.write() += 1,
+            ModelCard {
+                agent: dk,
+                model: did,
+                chat_agent: agent.clone(),
+                chat_model: model.clone(),
+                chat_family: family.clone(),
+                effort: now.effort.clone(),
+                chosen_effort: effort.is_some(),
+                fast: now.fast || fast,
+                ultracode,
+                context: now.context.clone(),
+                account: account.clone(),
+                onpick, onchoose, oneffort, oncontext, onaccount, onultracode,
+            }
+            }
+          }
+        }
+    }
+}
+
+/// The picker's script: the rail lights the harness whose models are in
+/// view as the list scrolls (keeping that icon in sight), a click on an icon
+/// glides the list there, and the card sits beside the picker where there's
+/// room (left, right, else above).
+const PICKER_JS: &str = r#"
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const p = document.querySelector('.menu.model-picker'); if (!p) return;
+  const list = p.querySelector('.mp-list'), rail = p.querySelector('.mp-rail');
+  // The card never covers the picker: beside it where it fits across (left
+  // first), moved up into the window if it would run past the bottom; else
+  // above or below it, whichever has more room, moved in sideways, and
+  // scrolling inside that room when it's taller. Again each time the menu is
+  // placed (its style), the card changes (its height) or the window resizes.
+  const place = () => {
+    const card = p.querySelector('.mp-card'); if (!card || !p.isConnected) return;
+    const r = p.getBoundingClientRect(), w = card.offsetWidth || 300, h = card.scrollHeight, g = 8, pad = 8, W = innerWidth, H = innerHeight;
+    // The window's own title bar draws over everything: the room starts below it.
+    const top = (document.querySelector('.menubar')?.getBoundingClientRect().bottom || 0) + pad;
+    const inX = (x) => Math.min(Math.max(x, pad), W - pad - w) - x, inY = (y) => Math.max(Math.min(y, H - pad - h), top) - y;
+    let side, dx = 0, dy = 0, max = 0;
+    if (r.left - g - w >= pad) { side = 'left'; dy = inY(r.top); }
+    else if (r.right + g + w <= W - pad) { side = 'right'; dy = inY(r.top); }
+    else {
+      const up = r.top - g - top, down = H - pad - r.bottom - g;
+      side = up >= down ? 'above' : 'below';
+      dx = inX(r.right - w);
+      if (h > Math.max(up, down)) max = Math.max(up, down);
+    }
+    if (!card.classList.contains(side)) { card.classList.remove('left', 'right', 'above', 'below'); card.classList.add(side); }
+    card.classList.toggle('capped', max > 0);
+    for (const [k, v] of [['--mc-dx', Math.round(dx) + 'px'], ['--mc-dy', Math.round(dy) + 'px'], ['--mc-max', max > 0 ? Math.floor(max) + 'px' : 'none']]) if (card.style.getPropertyValue(k) !== v) card.style.setProperty(k, v);
+  };
+  place();
+  if (!p.__place) {
+    p.__place = true;
+    const later = () => requestAnimationFrame(place);
+    new MutationObserver(later).observe(p, { attributes: true, attributeFilter: ['style'] });
+    const card = p.querySelector('.mp-card');
+    if (card) new MutationObserver(later).observe(card, { childList: true, subtree: true, characterData: true });
+    const onResize = () => { if (!p.isConnected) return removeEventListener('resize', onResize); place(); };
+    addEventListener('resize', onResize);
+  }
+  if (!list || !rail) return;
+  const spy = () => {
+    const heads = [...list.querySelectorAll('.mp-group[data-sec]')];
+    const top = list.getBoundingClientRect().top + 8;
+    let cur = heads[0] && heads[0].dataset.sec;
+    for (const h of heads) { if (h.getBoundingClientRect().top <= top) cur = h.dataset.sec; else break; }
+    // At the very bottom, the last harness.
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 2 && heads.length) cur = heads[heads.length - 1].dataset.sec;
+    for (const b of rail.querySelectorAll('[data-sec]')) {
+      const on = b.dataset.sec === cur;
+      if (on !== b.classList.contains('on')) { b.classList.toggle('on', on); if (on) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    }
+  };
+  if (!list.__spy) {
+    list.__spy = true;
+    let due = false;
+    list.addEventListener('scroll', () => { if (!due) { due = true; requestAnimationFrame(() => { due = false; spy(); }); } }, { passive: true });
+    rail.addEventListener('click', (e) => {
+      const b = e.target.closest && e.target.closest('[data-sec]'); if (!b) return;
+      const h = list.querySelector('.mp-group[data-sec="' + b.dataset.sec + '"]'); if (!h) return;
+      // The headers stick, so where one is says nothing: the section's first
+      // model (which doesn't) does, less the header above it.
+      let n = h.nextElementSibling; while (n && !n.classList.contains('mp-row')) n = n.nextElementSibling;
+      const top = n ? n.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop - h.offsetHeight : 0;
+      list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+    new MutationObserver(() => requestAnimationFrame(spy)).observe(list, { childList: true, subtree: true });
+  }
+  // Opened: the model in use in sight.
+  const on = list.querySelector('.mp-row.checked');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+  spy();
+}));
+"#;
+
+/// The card beside the picker: the model the pointer is on (or the one in
+/// use), the plan it runs on, its reasoning, its options, its place in the
+/// favorites. Turning something here picks the model too.
+#[component]
+fn ModelCard(
+    agent: AgentKind,
+    model: Option<String>,
+    chat_agent: AgentKind,
+    chat_model: Option<String>,
+    chat_family: Option<String>,
+    effort: Option<String>,
+    /// The chat picked its effort (not the agent's default).
+    chosen_effort: bool,
+    fast: bool,
+    ultracode: bool,
+    context: Option<String>,
+    account: Option<String>,
+    onpick: EventHandler<(AgentKind, Option<String>)>,
+    onchoose: EventHandler<(AgentKind, Option<String>)>,
+    oneffort: EventHandler<(Option<String>, bool)>,
+    oncontext: EventHandler<String>,
+    onaccount: EventHandler<String>,
+    onultracode: EventHandler<bool>,
+) -> Element {
+    use crate::agent_models as am;
+    let app = use_app();
+    let account_here = if agent == chat_agent { account.clone() } else { None };
+    // The Default row: what it runs now.
+    let resolved = am::resolve_for(&app, &agent, account_here.as_deref(), None, None);
+    let id = model.clone().or_else(|| resolved.family.clone().or(resolved.model.clone()));
+    let choice = id.as_ref().and_then(|m| am::choices(&app, &agent).into_iter().find(|c| &c.id == m));
+    let using = agent == chat_agent
+        && match (&model, &chat_model) {
+            (None, None) => true,
+            (Some(m), Some(c)) => m == c || chat_family.as_deref() == Some(m.as_str()),
+            _ => false,
+        };
+    let row = pick_rows(&app, &agent, account_here.as_deref(), true).into_iter().find(|r| r.id == model);
+    let title = match (&model, &row) {
+        (None, _) => "Default".to_string(),
+        (Some(_), Some(r)) => r.label.clone(),
+        (Some(m), None) => m.clone(),
+    };
+    let sub = match &model {
+        None => row.as_ref().map(|r| r.note.clone()).filter(|n| !n.is_empty()).map(|n| format!("Runs {n}")).unwrap_or_else(|| "What the agent picks".into()),
+        Some(_) => agent.display_name().to_string(),
+    };
+    let logo = id.as_deref().and_then(model_logo).or_else(|| agent_logo(&agent));
+    let efforts: Vec<String> = choice.as_ref().map(|c| c.efforts.clone()).unwrap_or_default().into_iter().filter(|e| e != "ultracode").collect();
+    // The effort it runs at when picked: the chat's own pick when this model
+    // has it (picking keeps it), else what Lary resolves for it (the agent's
+    // default goes with its default model), else the model's.
+    let resolved_here = am::resolve_for(&app, &agent, account_here.as_deref(), model.as_deref(), None);
+    let default_effort = resolved_here.effort.filter(|e| efforts.contains(e)).or_else(|| choice.as_ref().and_then(|c| c.default_effort.clone()));
+    let carried = effort.clone().filter(|e| chosen_effort && efforts.contains(e));
+    let sel_effort = if using { effort.clone().or(default_effort.clone()) } else { carried.or(default_effort.clone()) };
+    let sel_fast = using && fast;
+    let has_fast = choice.as_ref().is_some_and(|c| c.fast);
+    let has_ultra = agent == AgentKind::ClaudeCode && choice.as_ref().is_some_and(|c| c.ultracode);
+    let sel_ultra = using && ultracode;
+    // What Lary's registry knows of it (the list's sizes and prices).
+    let info = id.as_deref().and_then(lary_core::models::lookup);
+    let ctx_tokens = choice.as_ref().and_then(|c| c.context).or_else(|| info.as_ref().and_then(|i| i.context));
+    let out_tokens = info.as_ref().and_then(|i| i.max_output);
+    let price = info.as_ref().and_then(|i| i.price.as_ref()).map(|p| p.short());
+    let params = choice.as_ref().and_then(|c| c.params.clone()).filter(|p| p.contexts.len() > 1);
+    let sel_context = params.as_ref().and_then(|p| if using { context.clone().or(p.default_context.clone()) } else { p.default_context.clone() });
+    // The plan's windows, as much as is left of each.
+    let quota_account = account_here.clone().or_else(|| app.config.peek().default_account(&agent).map(|a| a.id.clone()));
+    let windows: Vec<crate::quota::Window> = super::usage::QUOTAS
+        .read()
+        .as_ref()
+        .and_then(|st| st.list.iter().find(|q| q.agent == agent && q.account_id == quota_account).or_else(|| st.list.iter().find(|q| q.agent == agent && q.account_id.is_none())).cloned())
+        .map(|q| q.windows.into_iter().filter(|w| w.detail.is_none()).take(3).collect())
+        .unwrap_or_default();
+    let accounts: Vec<lary_core::Account> = if agent == chat_agent && agent != AgentKind::Chat { app.config.read().accounts_for(&agent).into_iter().cloned().collect() } else { Vec::new() };
+    let runs_as = account.clone().or_else(|| app.config.peek().default_account(&agent).map(|a| a.id.clone()));
+    let starred = model.as_ref().is_some_and(|m| app.config.read().settings.favorite_models.iter().any(|f| f.agent == agent && &f.model == m));
+    // Turning something on a model not in use picks it first.
+    let pick_first = {
+        let (k, m) = (agent.clone(), model.clone());
+        move || {
+            if !using {
+                onchoose.call((k.clone(), m.clone()));
+            }
+        }
+    };
+    let set_effort = {
+        let pf = pick_first.clone();
+        move |e: String| {
+            pf();
+            oneffort.call((Some(e), sel_fast));
+        }
+    };
+    let toggle_fast = {
+        let (pf, se) = (pick_first.clone(), sel_effort.clone());
+        move |_| {
+            pf();
+            oneffort.call((se.clone(), !sel_fast));
+        }
+    };
+    let toggle_ultra = {
+        let pf = pick_first.clone();
+        move |_| {
+            pf();
+            onultracode.call(!sel_ultra);
+        }
+    };
+    let pick_context = {
+        let (k, m) = (agent.clone(), model.clone());
+        move |c: String| {
+            if !using {
+                onpick.call((k.clone(), m.clone()));
+            }
+            oncontext.call(c);
+        }
+    };
+    let star = {
+        let (k, m) = (agent.clone(), model.clone());
+        move |_| {
+            if let Some(m) = m.clone() {
+                let k = k.clone();
+                app.update_config(move |c| c.settings.toggle_favorite(&k, &m));
+            }
+        }
+    };
+    let has_facts = ctx_tokens.is_some() || out_tokens.is_some() || price.is_some() || !windows.is_empty() || accounts.len() > 1;
+    let has_settings = !efforts.is_empty() || has_fast || has_ultra || params.is_some();
+    rsx! {
+        div { class: "mp-card", onclick: move |e| e.stop_propagation(),
+            div { class: "mc-head",
+                span { class: "lg", if let Some(svg) = logo { Logo { svg, size: 18 } } else { Icon { i: I::Sparkle, size: 17, stroke: 1.5 } } }
+                div { class: "mc-title",
+                    span { class: "nm", "{title}" }
+                    span { class: "sub", "{sub}" }
+                }
+                if using { span { class: "mc-using", title: "In use in this chat", Icon { i: I::Check, size: 13 } } }
+            }
+            if has_facts {
+                div { class: "mc-facts",
+                    if params.is_none() {
+                        if let Some(t) = ctx_tokens {
+                            div { class: "mc-fact", span { class: "k", "Context" } span { class: "v", "{lary_core::models::tokens_short(t)}" } }
                         }
-                        for (gk, gname, rows) in fav_groups.clone() {
-                            div { key: "f-{gk.id()}", class: "mp-group", "{gname}" }
-                            for row in rows {
-                                {
-                                    let choices = crate::agent_models::choices(&app, &gk);
-                                    let can_edit = row.id.as_ref().and_then(|id| choices.iter().find(|c| &c.id == id)).is_some_and(|c| !c.efforts.is_empty() || c.fast || c.context.is_some() || c.params.is_some());
-                                    let editing = edit().is_some_and(|(ek, eid, _, _)| ek == gk && Some(eid) == row.id);
-                                    let (k1, k2, k3) = (gk.clone(), gk.clone(), gk.clone());
-                                    let (m1, m2, m3) = (row.id.clone(), row.id.clone(), row.id.clone().unwrap_or_default());
-                                    rsx! {
-                                        PickRowItem { key: "{gk.id()}-{m3}",
-                                            agent: gk.clone(), row: row.clone(),
-                                            checked: gk == agent && in_use(&row.id), starred: true,
-                                            can_edit, editing, reset: false,
-                                            onpick: move |_| onpick.call((k1.clone(), m1.clone())),
-                                            onstar: move |_| star(k2.clone(), m2.clone()),
-                                            onedit: move |(x, y): (f64, f64)| edit.set(if editing { None } else { Some((k3.clone(), m3.clone(), x, y)) }),
-                                            onreset: move |_| {},
-                                        }
-                                    }
+                    }
+                    if let Some(t) = out_tokens {
+                        div { class: "mc-fact", span { class: "k", "Output" } span { class: "v", "{lary_core::models::tokens_short(t)}" } }
+                    }
+                    if let Some(p) = price {
+                        div { class: "mc-fact", title: "Per million tokens, in / out", span { class: "k", "Price" } span { class: "v", "{p}" } }
+                    }
+                    for w in windows {
+                        {
+                            let left = (100.0 - w.used_pct).clamp(0.0, 100.0);
+                            let on = (left / 10.0).round() as usize;
+                            let name = match w.name.as_str() {
+                                "5-hour" => "Session".to_string(),
+                                "Weekly" => "Week".to_string(),
+                                n => n.strip_prefix("Weekly · ").map(|m| format!("{m} week")).unwrap_or_else(|| n.to_string()),
+                            };
+                            let low = if left < 15.0 { " low" } else { "" };
+                            rsx! {
+                                div { key: "{w.name}", class: "mc-fact",
+                                    span { class: "k", "{name} left" }
+                                    span { class: "mc-cells{low}", for i in 0..10usize { span { key: "{i}", class: if i < on { "c on" } else { "c" } } } }
+                                    span { class: "v", "{left:.0}%" }
                                 }
                             }
                         }
-                    } else {
-                        div { class: "mp-group",
-                            "{cur_name}"
-                            if !sub_now.is_empty() { span { class: "sub", "{sub_now}" } }
-                        }
-                        // The accounts it can run as (Settings → Harnesses). Lary
-                        // Chat's model already names its account.
-                        {
-                            let cfg = app.config.read();
-                            let accounts: Vec<lary_core::Account> = if cur == agent && cur != AgentKind::Chat { cfg.accounts_for(&cur).into_iter().cloned().collect() } else { Vec::new() };
-                            let using = account.clone().or_else(|| cfg.default_account(&cur).map(|a| a.id.clone()));
-                            rsx! {
-                                if accounts.len() > 1 {
-                                    div { class: "mp-accounts",
-                                        span { class: "lbl", "Runs as" }
-                                        for a in accounts {
-                                            {
-                                                let on = using.as_deref() == Some(a.id.as_str());
-                                                let (ok, email) = crate::state::signed_in_as(&a);
-                                                let tip = match (ok, email) { (true, Some(e)) => format!("Signed in as {e}"), (true, None) => "Signed in".to_string(), (false, _) => "Not signed in".to_string() };
-                                                let id = a.id.clone();
-                                                rsx! {
-                                                    button { key: "{a.id}", class: if on { "mp-acct on" } else if ok { "mp-acct" } else { "mp-acct off" }, title: "{tip}",
-                                                        onclick: move |e| { e.stop_propagation(); onaccount.call(id.clone()); },
-                                                        Icon { i: match a.auth { lary_core::AccountAuth::Api(_) | lary_core::AccountAuth::ApiKey { .. } => I::Key, lary_core::AccountAuth::ConfigDir { .. } => I::Lock, _ => I::User }, size: 12 }
-                                                        span { "{a.label}" }
-                                                    }
-                                                }
+                    }
+                    if accounts.len() > 1 {
+                        div { class: "mc-fact mc-accts",
+                            span { class: "k", "Runs as" }
+                            div { class: "mc-acct-list",
+                                for a in accounts {
+                                    {
+                                        let on = runs_as.as_deref() == Some(a.id.as_str());
+                                        let (ok, email) = crate::state::signed_in_as(&a);
+                                        let tip = match (ok, email) { (true, Some(e)) => format!("Signed in as {e}"), (true, None) => "Signed in".to_string(), (false, _) => "Not signed in".to_string() };
+                                        let aid = a.id.clone();
+                                        rsx! {
+                                            button { key: "{a.id}", class: if on { "mp-acct on" } else if ok { "mp-acct" } else { "mp-acct off" }, title: "{tip}",
+                                                onclick: move |e| { e.stop_propagation(); onaccount.call(aid.clone()); },
+                                                "{a.label}"
                                             }
                                         }
-                                    }
-                                }
-                            }
-                        }
-                        for row in pick_rows(&app, &cur, if cur == agent { account.as_deref() } else { None }, false) {
-                            {
-                                let checked = cur == agent && in_use(&row.id);
-                                let can_edit = editable(&row.id);
-                                let editing = edit().is_some_and(|(ek, eid, _, _)| ek == cur && Some(eid) == row.id);
-                                // The model in use, set off its defaults: Reset
-                                // takes it back to them.
-                                let reset = checked && can_edit && (effort.is_some() || cur_fast);
-                                let (k1, k2, k3, k4) = (cur.clone(), cur.clone(), cur.clone(), cur.clone());
-                                let (m1, m2, m3, m4) = (row.id.clone(), row.id.clone(), row.id.clone().unwrap_or_default(), row.id.clone());
-                                rsx! {
-                                    PickRowItem { key: "{row.id.clone().unwrap_or_else(|| \"default\".into())}",
-                                        agent: cur.clone(), row: row.clone(),
-                                        checked, starred: starred(&cur, &row.id),
-                                        can_edit, editing, reset,
-                                        onpick: move |_| onpick.call((k1.clone(), m1.clone())),
-                                        onstar: move |_| star(k2.clone(), m2.clone()),
-                                        onedit: move |(x, y): (f64, f64)| edit.set(if editing { None } else { Some((k3.clone(), m3.clone(), x, y)) }),
-                                        onreset: move |_| { edit.set(None); onpick.call((k4.clone(), m4.clone())); oneffort.call((None, false)); },
                                     }
                                 }
                             }
@@ -2090,116 +2311,93 @@ fn ModelPicker(
                     }
                 }
             }
-            // A model's properties: its context, effort and options.
-            if let Some((ek, eid, _, _)) = edit() {
-                {
-                    let choice = crate::agent_models::choices(&app, &ek).into_iter().find(|c| c.id == eid);
-                    let using = ek == agent && (model.as_deref() == Some(eid.as_str()) || family.as_deref() == Some(eid.as_str()));
-                    let (sel_effort, sel_fast) = if using { (cur_effort.clone(), cur_fast) } else { (choice.as_ref().and_then(|c| c.default_effort.clone()), false) };
-                    let efforts: Vec<String> = choice.as_ref().map(|c| c.efforts.clone()).unwrap_or_default().into_iter().filter(|e| e != "ultracode").collect();
-                    let has_fast = choice.as_ref().is_some_and(|c| c.fast);
-                    // Claude Code's Ultracode: a switch beside the effort.
-                    let has_ultra = ek == AgentKind::ClaudeCode && choice.as_ref().is_some_and(|c| c.ultracode);
-                    let sel_ultra = using && ultracode;
-                    // A switch turns where it is: the menus stay open to see
-                    // it (and turn another).
-                    let (ek3, eid3) = (ek.clone(), eid.clone());
-                    let toggle_ultra = move |_| {
-                        if !using {
-                            onchoose.call((ek3.clone(), Some(eid3.clone())));
-                        }
-                        onultracode.call(!sel_ultra);
-                    };
-                    let (ek4, eid4, se4) = (ek.clone(), eid.clone(), sel_effort.clone());
-                    let toggle_fast = move |_| {
-                        if !using {
-                            onchoose.call((ek4.clone(), Some(eid4.clone())));
-                        }
-                        oneffort.call((se4.clone(), !sel_fast));
-                    };
-                    let context = choice.as_ref().and_then(|c| c.context);
-                    // Context sizes to choose from (Cursor), the one in use checked.
-                    let params = choice.as_ref().and_then(|c| c.params.clone()).filter(|p| p.contexts.len() > 1);
-                    let sel_context = params.as_ref().and_then(|p| if using { cur_context.clone().or(p.default_context.clone()) } else { p.default_context.clone() });
-                    let (ek2, eid2) = (ek.clone(), eid.clone());
-                    let pick_context = move |c: String| {
-                        let mut ed = edit;
-                        ed.set(None);
-                        if !using {
-                            onpick.call((ek2.clone(), Some(eid2.clone())));
-                        }
-                        oncontext.call(c);
-                    };
-                    // The model in use keeps what else was picked for it (its context).
-                    let pick = move |e: Option<String>, fast: bool| {
-                        let mut ed = edit;
-                        ed.set(None);
-                        if !using {
-                            onpick.call((ek.clone(), Some(eid.clone())));
-                        }
-                        oneffort.call((e, fast));
-                    };
-                    rsx! {
-                        div { class: "mp-edit-backdrop", onclick: move |e| { e.stop_propagation(); edit.set(None); } }
-                        div { id: "mp-edit", class: "menu mp-edit", role: "menu", onclick: move |e| e.stop_propagation(),
-                            if let Some(p) = params.clone() {
-                                div { class: "menu-label", "Context" }
-                                for (v, label) in p.contexts.clone() {
-                                    {
-                                        let on = sel_context.as_deref() == Some(v.as_str());
-                                        let pc = pick_context.clone();
-                                        rsx! {
-                                            button { key: "{v}", class: if on { "menu-item checked" } else { "menu-item" },
-                                                onclick: move |_| pc(v.clone()),
-                                                span { "{label}" }
-                                                span { class: "check", style: if on { "visibility: visible;" } else { "visibility: hidden;" }, Icon { i: I::Check, size: 13 } }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if let Some(t) = context {
-                                div { class: "menu-label", "Context" }
-                                div { class: "menu-item checked static", title: "The model's context window",
-                                    span { "{lary_core::models::tokens_short(t)}" }
-                                    span { class: "check", Icon { i: I::Check, size: 13 } }
+            if has_settings {
+                div { class: "mc-settings",
+                    if !efforts.is_empty() {
+                        div { class: "mc-label",
+                            span { "Reasoning" }
+                            span { class: "v", {sel_effort.as_deref().map(lary_agents::models::effort_label).unwrap_or_default()} }
+                            if using && chosen_effort {
+                                button { class: "mc-reset", title: "Back to the agent's own default",
+                                    onclick: move |_| oneffort.call((None, sel_fast)),
+                                    Icon { i: I::Undo, size: 12 }
                                 }
                             }
-                            if !efforts.is_empty() {
-                                if context.is_some() || params.is_some() { div { class: "menu-sep" } }
-                                div { class: "menu-label", "Effort" }
-                                for e in efforts.clone() {
-                                    {
-                                        let on = sel_effort.as_deref() == Some(e.as_str());
-                                        let e2 = e.clone();
-                                        let pick = pick.clone();
-                                        rsx! {
-                                            button { key: "{e}", class: if on { "menu-item checked" } else { "menu-item" },
-                                                title: lary_agents::models::effort_note(&e).unwrap_or_default(),
-                                                onclick: move |_| pick(Some(e2.clone()), sel_fast),
-                                                span { {lary_agents::models::effort_label(&e)} }
-                                                span { class: "check", style: if on { "visibility: visible;" } else { "visibility: hidden;" }, Icon { i: I::Check, size: 13 } }
-                                            }
-                                        }
-                                    }
+                        }
+                        EffortSlider { efforts: efforts.clone(), selected: sel_effort.clone(), onpick: set_effort }
+                    }
+                    if let Some(p) = params.clone() {
+                        div { class: "mc-label", span { "Context" } }
+                        div { class: "mc-seg",
+                            for (v, label) in p.contexts.clone() {
+                                {
+                                    let on = sel_context.as_deref() == Some(v.as_str());
+                                    let pc = pick_context.clone();
+                                    rsx! { button { key: "{v}", class: if on { "on" } else { "" }, onclick: move |_| pc(v.clone()), "{label}" } }
                                 }
                             }
-                            if has_fast || has_ultra {
-                                if context.is_some() || params.is_some() || !efforts.is_empty() { div { class: "menu-sep" } }
-                                div { class: "menu-label", "Options" }
-                                if has_fast {
-                                    button { class: "menu-item", title: "Faster responses, at a higher price",
-                                        onclick: toggle_fast,
-                                        span { "Fast" }
-                                        span { class: if sel_fast { "toggle on sm" } else { "toggle sm" } }
+                        }
+                    }
+                    if has_fast {
+                        button { class: "mc-opt", title: "Faster responses, at a higher price", onclick: toggle_fast,
+                            Icon { i: I::Gauge, size: 14, stroke: 1.5 }
+                            span { "Fast mode" }
+                            span { class: if sel_fast { "toggle on sm" } else { "toggle sm" } }
+                        }
+                    }
+                    if has_ultra {
+                        button { class: "mc-opt", title: "Claude Code runs big tasks as workflows of many agents in the background, at the effort picked. Uses much more of your plan.", onclick: toggle_ultra,
+                            Icon { i: I::Workflow, size: 14, stroke: 1.5 }
+                            span { "Ultracode" }
+                            span { class: if sel_ultra { "toggle on sm" } else { "toggle sm" } }
+                        }
+                    }
+                }
+            }
+            if model.is_some() {
+                button { class: if starred { "mc-fav on" } else { "mc-fav" }, onclick: star,
+                    Icon { i: I::Star, size: 14, stroke: 1.5 }
+                    span { if starred { "Remove from favorites" } else { "Add to favorites" } }
+                }
+            }
+        }
+    }
+}
+
+/// Reasoning, as a slider: a stop for each level, the bar filled up to the
+/// one picked (it moves there, eased); a click or a drag across it picks.
+#[component]
+fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHandler<String>) -> Element {
+    let n = efforts.len().max(1);
+    let idx = selected.as_ref().and_then(|s| efforts.iter().position(|e| e == s)).unwrap_or(0);
+    // Where a level sits along the bar, 0 to 1 (the knob's place for it).
+    let at = |i: usize| if n > 1 { i as f64 / (n - 1) as f64 } else { 1.0 };
+    rsx! {
+        div { class: "mc-slider", role: "slider", "aria-valuenow": "{idx}", "aria-valuemax": "{n - 1}", style: "--p: {at(idx):.4};",
+            div { class: "fill" }
+            div { class: "ticks",
+                for i in 0..n {
+                    span { key: "{i}", class: if i <= idx { "tick under" } else { "tick" }, style: "--t: {at(i):.4};" }
+                }
+            }
+            div { class: "knob" }
+            div { class: "stops",
+                for (i, e) in efforts.iter().cloned().enumerate() {
+                    {
+                        let e2 = e.clone();
+                        let e3 = e.clone();
+                        let tip = match lary_agents::models::effort_note(&e) {
+                            Some(n) => format!("{} · {n}", lary_agents::models::effort_label(&e)),
+                            None => lary_agents::models::effort_label(&e).to_string(),
+                        };
+                        rsx! {
+                            button { key: "{e}", class: if i == idx { "stop on" } else { "stop" }, title: "{tip}",
+                                onmousedown: move |_| onpick.call(e2.clone()),
+                                onmouseenter: move |ev: MouseEvent| {
+                                    if ev.held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
+                                        onpick.call(e3.clone());
                                     }
-                                }
-                                if has_ultra {
-                                    button { class: "menu-item", title: "Claude Code runs big tasks as workflows of many agents in the background, at the effort picked. Uses much more of your plan.",
-                                        onclick: toggle_ultra,
-                                        span { "Ultracode" }
-                                        span { class: if sel_ultra { "toggle on sm" } else { "toggle sm" } }
-                                    }
-                                }
+                                },
                             }
                         }
                     }
@@ -2209,59 +2407,22 @@ fn ModelPicker(
     }
 }
 
-/// One model in the picker: its logo and name, and on hover its star and
-/// Edit (context, effort, Fast).
+/// One model in the picker: its logo, its name and what sets it apart.
+/// Pointing at it shows it in the card beside the list.
 #[component]
-fn PickRowItem(
-    agent: AgentKind,
-    row: PickRow,
-    checked: bool,
-    starred: bool,
-    can_edit: bool,
-    editing: bool,
-    reset: bool,
-    onpick: EventHandler<()>,
-    onstar: EventHandler<()>,
-    onedit: EventHandler<(f64, f64)>,
-    onreset: EventHandler<()>,
-) -> Element {
+fn PickRowItem(agent: AgentKind, row: PickRow, checked: bool, onpick: EventHandler<()>, onhover: EventHandler<()>) -> Element {
     let mlogo = row.logo_id.as_deref().and_then(model_logo).or_else(|| agent_logo(&agent));
-    let mut cls = String::from("menu-item mp-row");
-    if checked {
-        cls.push_str(" checked");
-    }
-    if editing {
-        cls.push_str(" editing");
-    }
-    if starred {
-        cls.push_str(" starred");
-    }
     rsx! {
-        button { class: "{cls}", title: "{row.tip}", onclick: move |_| onpick.call(()),
+        button { class: if checked { "menu-item mp-row checked" } else { "menu-item mp-row" },
+            onclick: move |_| onpick.call(()),
+            onmouseenter: move |_| onhover.call(()),
+            onfocus: move |_| onhover.call(()),
             span { class: "lg", if let Some(svg) = mlogo { Logo { svg, size: 16 } } else { Icon { i: I::Sparkle, size: 15, stroke: 1.5 } } }
             span { class: "mp-name",
                 span { class: "mp-label", "{row.label}" }
                 if !row.note.is_empty() { span { class: "mp-note", "{row.note}" } }
             }
             if !row.meta.is_empty() { span { class: "mp-meta", "{row.meta}" } }
-            if reset {
-                span { class: "mp-edit-btn mp-reset", role: "button", title: "Back to its default effort and options",
-                    onclick: move |e: MouseEvent| { e.stop_propagation(); onreset.call(()); },
-                    Icon { i: I::Undo, size: 12 }
-                }
-            }
-            if can_edit {
-                span { class: "mp-edit-btn", role: "button", title: "Context, effort and options",
-                    onclick: move |e: MouseEvent| { e.stop_propagation(); let p = e.client_coordinates(); onedit.call((p.x, p.y)); },
-                    "Edit"
-                }
-            }
-            if row.id.is_some() {
-                span { class: if starred { "mp-star on" } else { "mp-star" }, role: "button", title: if starred { "Remove from favorites" } else { "Add to favorites" },
-                    onclick: move |e: MouseEvent| { e.stop_propagation(); onstar.call(()); },
-                    Icon { i: I::Star, size: 14, stroke: 1.5 }
-                }
-            }
             span { class: "check", style: if checked { "visibility: visible;" } else { "visibility: hidden;" }, Icon { i: I::Check, size: 13 } }
         }
     }

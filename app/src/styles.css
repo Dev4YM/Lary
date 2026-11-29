@@ -813,7 +813,6 @@ select.input { cursor: pointer; padding-right: 4px; }
 .menu-leaving { display: none; }
 .overlay { animation: fade-in var(--t-1) ease-out; }
 .palette, .modal { animation: pop-in var(--t-2) var(--ease); }
-.right-pane { animation: slide-in-right var(--t-2) var(--ease); }
 /* What arrives animates in (a live turn's parts, a reply's actions); what
    is only drawn again doesn't, so nothing flickers when a chat updates. */
 .msg-actions { animation: rise-in var(--t-2) ease-out backwards; }
@@ -1496,14 +1495,12 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .agent-sub-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .agent-sub-row .cnt { font-size: var(--ui-xs); font-variant-numeric: tabular-nums; }
 .agent-sub .chat-row { padding-left: 16px; }
-.chat-row.fresh { animation: fade-in var(--t-2) ease-out backwards; }
 .repo-group.project-lifted { position: relative; z-index: 6; border-radius: var(--r-md); background: var(--win); box-shadow: 0 8px 24px -10px rgba(0, 0, 0, .25);
   opacity: .96; cursor: grabbing; }
 html.dragging-project, html.dragging-project * { cursor: grabbing !important; user-select: none !important; }
 .project-drop-line { position: fixed; height: 2px; border-radius: 2px; background: var(--blue); pointer-events: none; z-index: 400;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); transition: top var(--t-1) ease; }
 .app.no-motion .collapse, .app.no-motion .repo-group, .app.no-motion .repo-row .ic-chev svg, .app.no-motion .agent-sub-row .chev svg { transition: none; }
-.app.no-motion .chat-row.fresh { animation: none; }
 
 /* Button corners (Appearance → Layout). Balanced is the default look;
    Solid squares them off, Rounded makes pills and circles. */
@@ -1652,32 +1649,25 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 .req-actions .primary-btn, .req-actions .ghost-btn { height: 28px; }
 @keyframes req-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
-/* The rail switches between its folded card and the full column at once;
-   what it shows fades in. */
+/* The side panels (the chats sidebar, the side panel, the rail) are simply
+   there: drawn again (another chat, back from Settings, opened, folded)
+   they don't animate in, and what's chosen in them changes at once (the
+   chat shown, the tab, a row's state), with no fade. */
+:is(.sidebar, .right-pane, .rail-wrap) :is(.chat-row, .repo-row, .nav-row, .menu-item, .icon-btn, .pill-btn, .ghost-btn, .primary-btn, .picker, .env-chip, .tool-link, .select-btn, .plus-btn, .chip, .seg button, .rp-tab, .update-btn) { transition: none; }
+/* The rail switches between its folded card and the full column at once. */
 .rail-wrap { flex-shrink: 0; width: 264px; display: flex; min-height: 0; overflow: hidden; }
 .rail-wrap.folded { width: 56px; }
-.rail-wrap > .tools-col:not(.collapsed) { flex: 0 0 264px; animation: rail-content-in var(--t-3) ease-out backwards; }
-.rail-wrap > .tools-col.collapsed { animation: rail-card-in var(--t-3) var(--ease) backwards; }
-@keyframes rail-content-in { from { opacity: 0; transform: translateX(8px); } to { opacity: 1; transform: none; } }
-@keyframes rail-card-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+.rail-wrap > .tools-col:not(.collapsed) { flex: 0 0 264px; }
 
 /* The sidebar opens and closes at once, so the chat beside it is laid out
-   once instead of on every frame; it fades in when it comes back. In a
-   narrow window it is a drawer over the chat, and slides. */
+   once instead of on every frame. In a narrow window it is a drawer over
+   the chat, and slides. */
 .app-body { position: relative; }
-.sidebar:not(.closed):not(.parked) { animation: side-in var(--t-3) var(--ease); }
-@keyframes side-in { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
 .sidebar.closed { margin-left: calc(-1 * var(--sidebar-w, 300px)); opacity: 0; visibility: hidden; pointer-events: none; }
 .app.sidebar-right .sidebar.closed { margin-left: 0; margin-right: calc(-1 * var(--sidebar-w, 300px)); }
 .app.narrow .sidebar.closed { margin-left: 0; transform: translateX(-100%); }
 .app.narrow .sidebar { transition: transform var(--t-3) var(--ease), opacity var(--t-2) ease, visibility 0s linear 0s; }
 
-/* The side panel fades in. */
-/* Entry animations fill backwards only: a transform left behind at the end
-   (even translateX(0)) traps the menus inside, which are placed against the
-   window (position: fixed). */
-.right-pane { animation: pane-in var(--t-3) var(--ease) backwards; }
-@keyframes pane-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 
 /* Pane toggles stay put: one button each, at the same spot whether its
    pane is open or closed; the headers under them leave room. */
@@ -1828,7 +1818,7 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 /* The update button: only there when there is an update, with its label. */
 .update-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 7px; border-radius: var(--r-sm); overflow: hidden;
   background: color-mix(in srgb, var(--accent-c, var(--blue)) 14%, transparent); color: var(--accent-c, var(--blue));
-  animation: queue-in var(--t-2) ease-out backwards; transition: background-color var(--t-2) ease; }
+  transition: background-color var(--t-2) ease; }
 .update-btn:hover { background: color-mix(in srgb, var(--accent-c, var(--blue)) 22%, transparent); }
 .update-btn .lbl { margin-left: 6px; white-space: nowrap; font-size: var(--ui-sm); font-weight: 500; }
 .update-btn.busy { cursor: default; font-variant-numeric: tabular-nums; }

@@ -742,10 +742,6 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
     if asking {
         cls.push_str(" asking");
     }
-    // Just started here: it slides into its project.
-    if chrono::Utc::now() - s.created_at < chrono::Duration::seconds(8) {
-        cls.push_str(" fresh");
-    }
     if s.unread {
         cls.push_str(" unread");
     }

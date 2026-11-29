@@ -1409,10 +1409,17 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
                 return;
             }
             let was_narrow = old < NARROW;
-            app.ui.write().win_w = w;
-            // Entering the narrow layout closes the overlay sidebar.
+            let mut ui = app.ui.write();
+            ui.win_w = w;
+            // Entering the narrow layout closes the overlay sidebar; leaving
+            // it brings the sidebar back as it was.
             if w < NARROW && !was_narrow {
-                app.ui.write().sidebar_open = false;
+                ui.sidebar_wide = Some(ui.sidebar_open);
+                ui.sidebar_open = false;
+            } else if w >= NARROW && was_narrow {
+                if let Some(open) = ui.sidebar_wide.take() {
+                    ui.sidebar_open = open;
+                }
             }
         }
         Some("ctx") => {

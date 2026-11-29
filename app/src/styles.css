@@ -1724,6 +1724,9 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 .rail-wrap { flex-shrink: 0; width: 264px; display: flex; min-height: 0; overflow: hidden; }
 .rail-wrap.folded { width: 56px; }
 .rail-wrap > .tools-col:not(.collapsed) { flex: 0 0 264px; }
+/* Narrow windows hide the rail (see Responsive), and its frame with it,
+   else the frame stays as an empty strip. */
+@media (max-width: 1180px) { .rail-wrap { display: none; } }
 
 /* The sidebar opens and closes at once, so the chat beside it is laid out
    once instead of on every frame. In a narrow window it is a drawer over

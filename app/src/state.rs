@@ -271,6 +271,9 @@ pub struct Ui {
     pub menubar: Option<&'static str>,
     /// Window width in CSS px (for the narrow layout).
     pub win_w: f64,
+    /// The sidebar as it was before the window went narrow (where it's an
+    /// overlay, closed on the way in): back when the window widens again.
+    pub sidebar_wide: Option<bool>,
     /// Image shown full-size.
     pub lightbox: Option<String>,
     /// Attachments produced outside the composer (paste, drop, menus) that
@@ -619,6 +622,7 @@ impl App {
             repo_closed: cfg.settings.sidebar_closed.iter().cloned().collect(),
             menubar: None,
             win_w: 1400.0,
+            sidebar_wide: None,
             lightbox: None,
             attach_inbox: Vec::new(),
             customize_focus: None,
@@ -1513,7 +1517,7 @@ impl App {
 
     /// [`App::send`], opening the reply with `notice` (what happened to the
     /// agent's own session, say).
-    fn send_with(mut self, session_id: Option<String>, text: String, attachments: Vec<Part>, notice: Option<String>) {
+    fn send_with(self, session_id: Option<String>, text: String, attachments: Vec<Part>, notice: Option<String>) {
         if text.trim().is_empty() && attachments.is_empty() {
             return;
         }

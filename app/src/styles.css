@@ -827,6 +827,21 @@ body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: non
 .app.sidebar-right .app-body { flex-direction: row-reverse; }
 .app.sidebar-right .sidebar .resizer { right: auto; left: -3px; }
 .app a, .md a { color: var(--accent-c); }
+/* Links in an agent's words: pages in the accent color, underlined on
+   hover; files and folders underlined dotted, with an icon of their kind
+   (pull requests, issues and commits too; other pages none). */
+.md a.ln { cursor: pointer; text-decoration: none; }
+.md a.ln-web:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.md a.ln-file { text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--accent-c) 60%, transparent); }
+.md a.ln-file:hover { text-decoration-style: solid; }
+.md a.ln-file:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent-c) 45%, transparent); outline-offset: 1px; border-radius: 3px; }
+.md a.ln:not([href]):not(.ln-file) { color: inherit; cursor: text; }
+.md a .ln-ic { display: inline-block; width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
+.ln-ic.t-conf { color: var(--amber); }
+.ln-ic.t-code { color: var(--blue); }
+.ln-ic.t-img { color: color-mix(in srgb, #8b5cf6 80%, var(--fg)); }
+.ln-ic.t-pr, .ln-ic.t-issue { color: var(--green); }
+.ln-ic.t-text, .ln-ic.t-file, .ln-ic.t-dir, .ln-ic.t-commit { color: var(--fg-3); }
 .send-btn.ready:hover { filter: brightness(1.1); }
 
 /* Menus fade in and out, quickly: nothing slides or scales, so text and

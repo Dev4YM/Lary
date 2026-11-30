@@ -491,6 +491,26 @@ pub fn Root() -> Element {
                 }
               }, true);
             }
+            // Links in an agent's words: a page opens in the browser, a file
+            // or folder in the side panel (from its chat's folder).
+            if (!window.__laryLinks) {
+              window.__laryLinks = true;
+              const go = (a) => {
+                const chat = a.closest('[data-session]');
+                if (a.dataset.path) dioxus.send({ t: 'open-link', path: a.dataset.path, session: chat ? chat.getAttribute('data-session') : null });
+                else if (a.getAttribute('href')) dioxus.send({ t: 'open-link', url: a.getAttribute('href') });
+              };
+              document.addEventListener('click', (e) => {
+                const a = e.target && e.target.closest ? e.target.closest('.md a.ln') : null;
+                if (!a || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                go(a);
+              }, true);
+              document.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && e.target && e.target.matches && e.target.matches('.md a.ln-file')) { e.preventDefault(); go(e.target); }
+              }, true);
+            }
             // Menus stay inside the window whatever loads into them after
             // they open: each open menu is re-fitted whenever its size
             // changes (more results, a longer list).
@@ -1441,6 +1461,32 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         }
         // A code block's Copy button: through the system clipboard (the
         // webview's own clipboard API isn't allowed to write).
+        // A link in an agent's words: a page in the browser; a file or folder
+        // (from its chat's folder) in the side panel's Files.
+        Some("open-link") => {
+            if let Some(url) = v["url"].as_str() {
+                let l = url.to_ascii_lowercase();
+                if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") {
+                    let _ = open::that(url);
+                }
+                return;
+            }
+            let Some(path) = v["path"].as_str() else { return };
+            let chat = v["session"].as_str().map(String::from).or_else(|| app.current_id());
+            let cwd = chat.as_deref().and_then(|c| app.peek_session(c, |s| s.cwd()).flatten());
+            let p = std::path::Path::new(path);
+            let full = match &cwd {
+                Some(c) if !p.is_absolute() => std::path::Path::new(c).join(p),
+                _ => p.to_path_buf(),
+            };
+            if !full.exists() {
+                app.toast_err(format!("{path} isn't there"));
+                return;
+            }
+            let mut ui = app.ui.write();
+            ui.reveal_file = Some(full.to_string_lossy().to_string());
+            ui.open_panel(crate::state::RightTab::Files, false);
+        }
         Some("copy") => {
             if let Some(t) = v["text"].as_str() {
                 app.copy_text(t);

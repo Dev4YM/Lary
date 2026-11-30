@@ -1175,16 +1175,37 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .mc-fact { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .mc-fact .k { flex: 1; min-width: 0; color: var(--fg-3); }
 .mc-fact .v { color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+/* A window's percent: one width for 1, 2 or 3 digits, so the cells beside it
+   line up from row to row. */
+.mc-fact .v.pct { flex-shrink: 0; width: 4.6ch; min-width: 0; }
 .mc-cells { display: inline-flex; gap: 2px; }
 .mc-cells .c { width: 3px; height: 10px; border-radius: 1px; background: color-mix(in srgb, var(--fg-3) 28%, transparent); }
 .mc-cells .c.on { background: var(--fg-2); }
 .mc-cells.low .c.on { background: var(--amber); }
-/* The account row: its name, then each account as a segment (cut short when many). */
-.mc-accts { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.mc-accts .k { flex-shrink: 0; color: var(--fg-3); }
-.mc-accts .mc-seg { flex: 1; min-width: 0; }
-.mc-accts .mc-seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
-.mc-accts .mc-seg button.off { color: var(--fg-4); }
+/* The account row: its name on the right, a plain button (no background,
+   even on hover; its text takes the accent while it's focused or open)
+   opening a small list that fades in under it: a search, then each
+   account with its email, the one in use checked. */
+.mc-accts .mc-acct { position: relative; }
+.mc-acct-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0; border: 0; background: none; color: var(--fg); font-weight: 500; }
+.mc-acct-btn svg { color: var(--fg-3); transition: transform var(--t-2) var(--ease); }
+.mc-acct-btn:focus-visible, .mc-acct-btn.open { outline: none; color: var(--accent-c, var(--blue)); }
+.mc-acct-btn:focus-visible svg, .mc-acct-btn.open svg { color: currentColor; }
+.mc-acct-btn.open svg { transform: rotate(180deg); }
+.mc-acct-pop { position: absolute; right: -6px; top: calc(100% + 6px); z-index: 5; width: 232px; padding: 6px; background: var(--card-2); border-radius: var(--r-lg); box-shadow: var(--shadow-pop);
+  animation: mc-acct-in 120ms ease both; }
+@keyframes mc-acct-in { from { opacity: 0; } }
+.mc-acct-q { width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: var(--r-md); background: var(--chip); font-size: var(--ui-sm); color: var(--fg); outline: none; user-select: text; }
+.mc-acct-q::placeholder { color: var(--fg-3); }
+.mc-acct-list { display: flex; flex-direction: column; margin-top: 4px; max-height: 180px; overflow-y: auto; }
+.mc-acct-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: var(--r-md); background: none; text-align: left; color: var(--fg); }
+.mc-acct-row:hover, .mc-acct-row:focus-visible { background: var(--hover); outline: none; }
+.mc-acct-row .nm { flex-shrink: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-acct-row .em { flex: 1; min-width: 0; font-size: var(--ui-xs); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-acct-row .check { flex-shrink: 0; display: inline-flex; color: var(--fg-2); }
+.mc-acct-row.off { color: var(--fg-3); }
+.mc-acct-empty { padding: 8px; font-size: var(--ui-sm); color: var(--fg-3); }
+.app.no-motion .mc-acct-pop, .app.no-motion .mc-acct-btn svg { animation: none; transition: none; }
 .mc-settings { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 8px; border-top: 1px solid var(--border); }
 .mc-label { display: flex; align-items: baseline; gap: 8px; color: var(--fg-3); }
 .mc-label .v { margin-left: auto; color: var(--fg); font-weight: 500; }

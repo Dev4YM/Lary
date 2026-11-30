@@ -2192,6 +2192,37 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
 }));
 "#;
 
+/// The card's account list, opened: its search takes the typing, and its keys
+/// are its own (the picker's would close the picker or move through the
+/// models): Escape closes just the list, the arrows go through the field and
+/// the accounts, Enter in the field picks the first that matches.
+const ACCT_JS: &str = r#"
+requestAnimationFrame(() => {
+  const pop = document.querySelector('.mc-acct-pop'); if (!pop) return;
+  const q = pop.querySelector('.mc-acct-q');
+  if (q) q.focus();
+  if (pop.__wired) return;
+  pop.__wired = true;
+  pop.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const items = [q, ...pop.querySelectorAll('.mc-acct-row')].filter(Boolean);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      const b = document.querySelector('.mc-acct-btn');
+      if (b) { b.click(); b.focus(); }
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = items.length; if (!n) return;
+      items[((i < 0 ? 0 : i) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n].focus();
+    } else if (e.key === 'Enter' && document.activeElement === q) {
+      e.preventDefault();
+      const first = pop.querySelector('.mc-acct-row'); if (first) first.click();
+    }
+  });
+});
+"#;
+
 /// The card beside the picker: the model the pointer is on (or the one in
 /// use), the plan it runs on, its reasoning, its options, its place in the
 /// favorites. Turning something here picks the model too.
@@ -2264,6 +2295,29 @@ fn ModelCard(
         .unwrap_or_default();
     let accounts: Vec<lary_core::Account> = if agent == chat_agent && agent != AgentKind::Chat { app.config.read().accounts_for(&agent).into_iter().cloned().collect() } else { Vec::new() };
     let runs_as = account.clone().or_else(|| app.config.peek().default_account(&agent).map(|a| a.id.clone()));
+    // The account list, open or not, and what's typed in its search; shut
+    // when the card moves to another model.
+    let mut acct_open = use_signal(|| false);
+    let mut acct_q = use_signal(String::new);
+    {
+        let key = (agent.clone(), model.clone());
+        use_effect(use_reactive!(|key| {
+            let _ = key;
+            acct_open.set(false);
+        }));
+    }
+    let acct_label = accounts.iter().find(|a| runs_as.as_deref() == Some(a.id.as_str())).map(|a| a.label.clone()).unwrap_or_else(|| "Default".into());
+    let acct_rows: Vec<(lary_core::Account, bool, Option<String>)> = {
+        let q = acct_q.read().trim().to_lowercase();
+        accounts
+            .iter()
+            .map(|a| {
+                let (ok, email) = crate::state::signed_in_as(a);
+                (a.clone(), ok, email)
+            })
+            .filter(|(a, _, email)| q.is_empty() || a.label.to_lowercase().contains(&q) || email.as_deref().is_some_and(|e| e.to_lowercase().contains(&q)))
+            .collect()
+    };
     // Its place among the favorites (1 first), when it's one.
     let fav_at = model.as_ref().and_then(|m| app.config.read().settings.favorite_models.iter().position(|f| f.agent == agent && &f.model == m)).map(|i| i + 1);
     // Turning something on a model not in use picks it first.
@@ -2317,7 +2371,13 @@ fn ModelCard(
     let has_facts = ctx_tokens.is_some() || !windows.is_empty() || accounts.len() > 1;
     let has_settings = !efforts.is_empty() || has_fast || has_ultra || params.is_some();
     rsx! {
-        div { class: "mp-card", onclick: move |e| e.stop_propagation(),
+        div { class: "mp-card",
+            onclick: move |e| {
+                e.stop_propagation();
+                if *acct_open.peek() {
+                    acct_open.set(false);
+                }
+            },
             // Lary's grain in the corner (the picker's script draws it).
             div { class: "mc-dither" }
             div { class: "mc-head",
@@ -2346,28 +2406,53 @@ fn ModelCard(
                                 div { key: "{w.name}", class: "mc-fact",
                                     span { class: "k", "{name} left" }
                                     span { class: "mc-cells{low}", for i in 0..10usize { span { key: "{i}", class: if i < on { "c on" } else { "c" } } } }
-                                    span { class: "v", "{left:.0}%" }
+                                    span { class: "v pct", "{left:.0}%" }
                                 }
                             }
                         }
                     }
                     // The account the chat runs as (the windows above are its
-                    // plan's), one of the harness's own.
+                    // plan's): its name, opening a small list to pick another
+                    // (searchable: name or email).
                     if accounts.len() > 1 {
-                        div { class: "mc-accts",
+                        div { class: "mc-fact mc-accts",
                             span { class: "k", "Account" }
-                            div { class: "mc-seg",
-                                for a in accounts {
-                                    {
-                                        let on = runs_as.as_deref() == Some(a.id.as_str());
-                                        let (ok, email) = crate::state::signed_in_as(&a);
-                                        let tip = match (ok, email) { (true, Some(e)) => format!("Signed in as {e}"), (true, None) => "Signed in".to_string(), (false, _) => "Not signed in".to_string() };
-                                        let aid = a.id.clone();
-                                        rsx! {
-                                            button { key: "{a.id}", class: if on { "on" } else if ok { "" } else { "off" }, title: "{tip}",
-                                                onclick: move |e| { e.stop_propagation(); onaccount.call(aid.clone()); },
-                                                "{a.label}"
+                            div { class: "mc-acct",
+                                button { class: if acct_open() { "mc-acct-btn open" } else { "mc-acct-btn" },
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        acct_q.set(String::new());
+                                        acct_open.toggle();
+                                        if *acct_open.peek() {
+                                            document::eval(ACCT_JS);
+                                        }
+                                    },
+                                    span { "{acct_label}" }
+                                    Icon { i: I::ChevronDown, size: 11 }
+                                }
+                                if acct_open() {
+                                    div { class: "mc-acct-pop", onclick: move |e| e.stop_propagation(),
+                                        onkeydown: move |e: KeyboardEvent| if e.key() == Key::Escape { e.stop_propagation(); acct_open.set(false); },
+                                        input { class: "mc-acct-q", placeholder: "Search accounts", value: "{acct_q}", autofocus: true, spellcheck: "false",
+                                            oninput: move |e| acct_q.set(e.value()),
+                                        }
+                                        div { class: "mc-acct-list",
+                                            for (a, ok, email) in acct_rows.clone() {
+                                                {
+                                                    let on = runs_as.as_deref() == Some(a.id.as_str());
+                                                    let aid = a.id.clone();
+                                                    let tip = if ok { String::new() } else { "Not signed in".to_string() };
+                                                    rsx! {
+                                                        button { key: "{a.id}", class: if ok { "mc-acct-row" } else { "mc-acct-row off" }, title: "{tip}",
+                                                            onclick: move |_| { acct_open.set(false); onaccount.call(aid.clone()); },
+                                                            span { class: "nm", "{a.label}" }
+                                                            span { class: "em", "{email.clone().unwrap_or_default()}" }
+                                                            span { class: "check", style: if on { "visibility: visible;" } else { "visibility: hidden;" }, Icon { i: I::Check, size: 12 } }
+                                                        }
+                                                    }
+                                                }
                                             }
+                                            if acct_rows.is_empty() { div { class: "mc-acct-empty", "No accounts match." } }
                                         }
                                     }
                                 }

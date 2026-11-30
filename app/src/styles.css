@@ -2006,11 +2006,12 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 .tok.diff { --tok-bg: color-mix(in srgb, var(--amber) 16%, transparent); --tok-fg: color-mix(in srgb, var(--amber) 78%, var(--fg)); }
 .tok.page { --tok-bg: color-mix(in srgb, #0891b2 14%, transparent); --tok-fg: color-mix(in srgb, #0891b2 85%, var(--fg)); }
 .tok.quote { --tok-bg: color-mix(in srgb, var(--fg-3) 16%, transparent); --tok-fg: var(--fg-2); }
-/* The Quote button over text selected in an agent's reply. */
+/* The Add to chat button over text selected in an agent's reply: solid,
+   hovered too (the hover tint over its own background, not the text's). */
 .quote-pop { position: fixed; z-index: 400; display: none; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; border-radius: var(--r-md);
   background: var(--menu-bg, var(--card)); color: var(--fg); border: 1px solid var(--border); box-shadow: 0 6px 20px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
   font-size: var(--ui-sm); font-weight: 500; white-space: nowrap; animation: quote-pop-in var(--t-2) ease-out; }
-.quote-pop:hover { background: var(--hover); }
+.quote-pop:hover { background: linear-gradient(var(--hover), var(--hover)), var(--menu-bg, var(--card)); }
 .quote-pop svg { color: var(--fg-2); }
 @keyframes quote-pop-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 /* An agent's words: the text cursor over the text itself, the pointer

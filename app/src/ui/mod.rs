@@ -810,33 +810,100 @@ pub fn Root() -> Element {
                 dioxus.send({ t: 'key', k, shift: e.shiftKey, alt: e.altKey });
               }
             }, true);
-            // A Quote button over text selected in an agent's reply: the
-            // quote goes into the message box as an object.
+            // An Add to chat button over text selected in an agent's reply:
+            // the quote goes into the message box as an object. It stays
+            // while the chats change around it: a scroll moves it with the
+            // text, and text drawn again under it (the reply still coming)
+            // is selected again. Only the user's own press or key ends it.
             (() => {
-              let pop = null;
-              const hide = () => { if (pop) pop.style.display = 'none'; };
-              const inAgent = (n) => { const el = n && (n.nodeType === 1 ? n : n.parentElement); return !!(el && el.closest && el.closest('.a-text') && !el.closest('.composer')); };
+              let pop = null, text = '', holder = null, scroller = null, touched = false, raf = 0, mo = null;
+              const hide = () => { if (pop) pop.style.display = 'none'; text = ''; holder = null; scroller = null; if (mo) { mo.disconnect(); mo = null; } };
+              const elOf = (n) => n && (n.nodeType === 1 ? n : n.parentElement);
+              const inAgent = (n) => { const el = elOf(n); return !!(el && el.closest && el.closest('.a-text') && !el.closest('.composer')); };
+              const scrollerOf = (el) => {
+                for (let n = el; n && n !== document.body; n = n.parentElement) {
+                  const o = getComputedStyle(n).overflowY;
+                  if ((o === 'auto' || o === 'scroll') && n.scrollHeight > n.clientHeight) return n;
+                }
+                return null;
+              };
+              const rect = () => {
+                const sel = window.getSelection();
+                if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+                const r = sel.getRangeAt(0).getBoundingClientRect();
+                return r && (r.width || r.height) ? r : null;
+              };
+              const place = (r) => {
+                const w = pop.offsetWidth || 104, h = pop.offsetHeight || 28;
+                const x = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8));
+                const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
+                pop.style.left = x + 'px';
+                pop.style.top = y + 'px';
+                // Scrolled out of its chat: out of sight until it's back.
+                const b = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+                pop.style.visibility = r.bottom > b.top && r.top < b.bottom ? '' : 'hidden';
+              };
+              // The same words in `el` again (drawn afresh), selected.
+              const reselect = (el, want) => {
+                const key = want.replace(/\s+/g, '');
+                if (!key) return false;
+                const map = [];
+                let flat = '';
+                const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+                  const v = n.nodeValue;
+                  for (let i = 0; i < v.length; i++) if (!/\s/.test(v[i])) { flat += v[i]; map.push([n, i]); }
+                }
+                const at = flat.indexOf(key);
+                if (at < 0) return false;
+                const a = map[at], z = map[at + key.length - 1];
+                const range = document.createRange();
+                range.setStart(a[0], a[1]);
+                range.setEnd(z[0], z[1] + 1);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                return true;
+              };
               const show = () => {
                 const sel = window.getSelection();
                 if (!sel || sel.isCollapsed || !sel.rangeCount || !String(sel).trim()) return hide();
                 if (!inAgent(sel.anchorNode) && !inAgent(sel.focusNode)) return hide();
-                const r = sel.getRangeAt(0).getBoundingClientRect();
-                if (!r || (!r.width && !r.height)) return hide();
+                const r = rect();
+                if (!r) return hide();
                 if (!pop) {
                   pop = document.createElement('button');
                   pop.className = 'quote-pop';
-                  pop.title = 'Quote it in your message';
-                  pop.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href=#lucide-message-square-quote></use></svg><span>Quote</span>';
+                  pop.title = 'Add it to your message';
+                  pop.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><use href=#lucide-message-square-quote></use></svg><span>Add to chat</span>';
                   // Pressing it keeps the selection.
                   pop.addEventListener('mousedown', (e) => e.preventDefault());
                   pop.addEventListener('click', (e) => {
                     e.preventDefault();
-                    const t = String(window.getSelection() || '').trim();
+                    const t = String(window.getSelection() || '').trim() || text;
                     if (t) dioxus.send({ t: 'quote', text: t });
                     hide();
                     window.getSelection()?.removeAllRanges();
                   });
                   document.body.appendChild(pop);
+                }
+                text = String(sel).trim();
+                const a = elOf(sel.anchorNode).closest('.a-text'), f = elOf(sel.focusNode).closest('.a-text');
+                holder = a && a === f ? a : null;
+                scroller = scrollerOf(elOf(sel.getRangeAt(0).commonAncestorContainer));
+                touched = false;
+                // The reply drawn again under it (still being written): the
+                // same words selected again.
+                if (mo) mo.disconnect();
+                mo = null;
+                if (holder) {
+                  mo = new MutationObserver(() => {
+                    if (!text || touched || !holder || !holder.isConnected) return;
+                    const s = window.getSelection();
+                    if (s && !s.isCollapsed && String(s).trim()) return;
+                    if (reselect(holder, text)) follow();
+                  });
+                  mo.observe(holder, { childList: true, subtree: true, characterData: true });
                 }
                 // It lives outside the app's root: the theme's colors and font
                 // come along each time it shows.
@@ -846,18 +913,31 @@ pub fn Root() -> Element {
                   for (const v of ['--card', '--card-2', '--menu-bg', '--fg', '--fg-2', '--border', '--hover']) pop.style.setProperty(v, cs.getPropertyValue(v));
                   pop.style.fontFamily = cs.fontFamily;
                 }
-                pop.style.display = 'flex';
-                const w = pop.offsetWidth || 76, h = pop.offsetHeight || 28;
-                const x = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8));
-                const y = r.top - h - 8 >= 8 ? r.top - h - 8 : r.bottom + 8;
-                pop.style.left = x + 'px';
-                pop.style.top = y + 'px';
+                if (pop.style.display !== 'flex') pop.style.display = 'flex';
+                place(r);
+              };
+              const follow = () => {
+                if (!pop || pop.style.display === 'none') return;
+                cancelAnimationFrame(raf);
+                raf = requestAnimationFrame(() => { const r = rect(); if (r) place(r); });
               };
               document.addEventListener('mouseup', (e) => { if (pop && pop.contains(e.target)) return; setTimeout(show, 0); });
               document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') setTimeout(show, 0); });
-              document.addEventListener('mousedown', (e) => { if (pop && !pop.contains(e.target)) hide(); });
-              document.addEventListener('scroll', hide, true);
-              document.addEventListener('selectionchange', () => { const s = window.getSelection(); if (!s || s.isCollapsed) hide(); });
+              document.addEventListener('mousedown', (e) => { if (pop && pop.contains(e.target)) return; touched = true; hide(); });
+              document.addEventListener('keydown', () => { touched = true; }, true);
+              document.addEventListener('scroll', follow, true);
+              window.addEventListener('resize', follow);
+              document.addEventListener('selectionchange', () => {
+                if (!pop || pop.style.display === 'none') return;
+                const s = window.getSelection();
+                if (s && !s.isCollapsed) { follow(); return; }
+                if (touched) return hide();
+                // Not the user: the text was drawn again under the selection.
+                requestAnimationFrame(() => {
+                  if (!text || touched) return;
+                  if (holder && holder.isConnected && reselect(holder, text)) follow();
+                });
+              });
             })();
             // Split into widgets: a press on a greyed one focuses it and goes
             // no further (its header's buttons work at once); scrolling it
@@ -1520,7 +1600,7 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         }
         // A line between widgets dragged: its split's new share.
         Some("pane-at") => app.size_pane(v["path"].as_str().unwrap_or(""), v["at"].as_f64().unwrap_or(0.5)),
-        // The Quote button over agent text: an object in the chat's box.
+        // The Add to chat button over agent text: an object in the chat's box.
         Some("quote") => {
             if let (Some(t), Some(id)) = (v["text"].as_str(), app.current_id()) {
                 app.ui.write().chip_inbox.push((Some(id), mentions::MentionChip::quote(t), None));

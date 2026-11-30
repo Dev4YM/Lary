@@ -268,7 +268,8 @@ fn ChangesTab(id: String, cwd: Option<String>) -> Element {
         let _ = (ck, running, nonce());
         async move {
             let Some(c) = cwd2 else { return None };
-            tokio::task::spawn_blocking(move || {
+            let key = format!("git:{c}");
+            let read = tokio::task::spawn_blocking(move || {
                 let p = PathBuf::from(&c);
                 if !git::is_repo(&p) {
                     return Some(GitState { is_repo: false, status: RepoStatus::default(), pr: None, base: String::new() });
@@ -280,7 +281,11 @@ fn ChangesTab(id: String, cwd: Option<String>) -> Element {
             })
             .await
             .ok()
-            .flatten()
+            .flatten();
+            if let Some(g) = &read {
+                crate::keep::remember(key, g.clone());
+            }
+            read
         }
     }));
 
@@ -294,7 +299,8 @@ fn ChangesTab(id: String, cwd: Option<String>) -> Element {
     let title_default = super::chat::commit_message(&title, &app.peek_session(&id, |s| s.last_assistant_text().unwrap_or_default()).unwrap_or_default());
     let subject_hint = title_default.lines().next().unwrap_or("").to_string();
     let agent_diffs = agent_diffs.read().clone();
-    let gs = git_state.read().clone().flatten();
+    // Until it's read: as it was when last shown (the panel opens on it at once).
+    let gs = git_state.read().clone().flatten().or_else(|| cwd.as_deref().and_then(|c| crate::keep::recall::<GitState>(&format!("git:{c}"))));
 
     let Some(cwd) = cwd else {
         if agent_diffs.is_empty() {
@@ -538,17 +544,30 @@ fn titlecase(s: &str) -> String {
 #[component]
 fn GitFile(cwd: String, file: FileStatus, start_open: bool, on_change: EventHandler<()>) -> Element {
     let app = use_app();
-    let mut open = use_signal(|| start_open);
+    // Opened or folded as it was left, and its diff as last read (while it's
+    // read again), when the panel shows it again.
+    let open_key = format!("diff-open:{cwd}\u{0}{}", file.path);
+    let diff_key = format!("diff:{cwd}\u{0}{}\u{0}{}\u{0}{}", file.path, file.added, file.removed);
+    let mut open = use_signal({
+        let k = open_key.clone();
+        move || crate::keep::recall::<bool>(&k).unwrap_or(start_open)
+    });
+    use_effect(move || crate::keep::remember(open_key.clone(), open()));
     let c = cwd.clone();
     let p = file.path.clone();
+    let dk = diff_key.clone();
     let diff = use_resource(move || {
-        let (c, p) = (c.clone(), p.clone());
+        let (c, p, dk) = (c.clone(), p.clone(), dk.clone());
         let o = open();
         async move {
             if !o {
                 return None;
             }
-            tokio::task::spawn_blocking(move || git::file_diff(Path::new(&c), &p).ok()).await.ok().flatten()
+            let d = tokio::task::spawn_blocking(move || git::file_diff(Path::new(&c), &p).ok()).await.ok().flatten();
+            if let Some(d) = &d {
+                crate::keep::remember(dk, d.clone());
+            }
+            d
         }
     });
     let code = if file.code == '?' { 'Q' } else { file.code };
@@ -582,7 +601,7 @@ fn GitFile(cwd: String, file: FileStatus, start_open: bool, on_change: EventHand
                 }
             }
             if open() {
-                match diff.read().clone().flatten() {
+                match diff.read().clone().flatten().or_else(|| crate::keep::recall::<String>(&diff_key)) {
                     Some(d) => rsx! { DiffView { unified: d } },
                     None => rsx! { div { style: "padding: 8px 16px", class: "faint", "Loading…" } },
                 }

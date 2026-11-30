@@ -295,6 +295,15 @@ enum Loaded {
     Missing(String),
 }
 
+/// When a file last changed and how big it is: a file read before is shown
+/// as it was only while these are the same.
+type Stamp = (std::time::SystemTime, u64);
+
+fn stamp(path: &str) -> Option<Stamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 fn load(path: &str) -> Loaded {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -356,7 +365,15 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
     let _ = rev();
     let tabs = with_tabs(&session_id, |t| t.clone());
     let active = tabs.active.clone();
-    let root = cwd.clone();
+    // The chat's folder; a chat without one shows the file opened (a link
+    // in its words) from the file's own folder.
+    let root = cwd.clone().or_else(|| active.as_deref().and_then(|a| Path::new(a).parent()).map(|p| p.to_string_lossy().to_string()));
+    use_effect(use_reactive!(|root| {
+        if let Some(r) = root.filter(|r| !dirs.peek().contains_key(r)) {
+            let entries = read_dir_sorted(&r);
+            dirs.write().insert(r, entries);
+        }
+    }));
 
     // Root listing for the tree.
     let r0 = root.clone();
@@ -375,12 +392,17 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
         }
     });
 
-    // File index for quick open.
-    let r1 = root.clone();
+    // File index for quick open (the chat's folder only).
+    let r1 = cwd.clone();
     let index = use_resource(use_reactive!(|r1| async move {
-        let Some(r) = r1 else { return Vec::new() };
-        tokio::task::spawn_blocking(move || index_files(&r)).await.unwrap_or_default()
+        let Some(r) = r1 else { return std::sync::Arc::new(Vec::new()) };
+        let key = format!("index:{r}");
+        let v = std::sync::Arc::new(tokio::task::spawn_blocking(move || index_files(&r)).await.unwrap_or_default());
+        crate::keep::remember(key, v.clone());
+        v
     }));
+    // Until it's listed: the folder's files as last listed.
+    let index_now = index.read().clone().or_else(|| cwd.as_deref().and_then(|r| crate::keep::recall::<std::sync::Arc<Vec<String>>>(&format!("index:{r}"))));
 
     // Open whatever the rest of the app asked to reveal.
     let reveal = app.ui.read().reveal_file.clone();
@@ -404,7 +426,16 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
     let act = active.clone();
     let content = use_resource(use_reactive!(|act| async move {
         let p = act?;
-        tokio::task::spawn_blocking(move || load(&p)).await.ok()
+        let read = tokio::task::spawn_blocking(move || {
+            let l = load(&p);
+            if let Some(stamp) = stamp(&p) {
+                crate::keep::remember(format!("file:{p}"), (stamp, l.clone()));
+            }
+            l
+        })
+        .await
+        .ok();
+        read
     }));
 
     let Some(root_dir) = root.clone() else {
@@ -417,7 +448,7 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
     // Quick-open results.
     let q = quick.read().trim().to_string();
     let results: Vec<String> = if quick_open() || active.is_none() {
-        let idx = index.read();
+        let idx = index_now.clone();
         let mut scored: Vec<(i64, &String)> = idx
             .as_ref()
             .map(|v| v.iter().filter_map(|p| fuzzy(&q, p).map(|s| (s, p))).collect())
@@ -429,7 +460,7 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
     } else {
         Vec::new()
     };
-    let indexing = index.read().is_none();
+    let indexing = index_now.is_none();
     let sel = hl().min(results.len().saturating_sub(1));
 
     let open_rel = {
@@ -453,7 +484,12 @@ pub fn FilesPanel(session_id: String, cwd: Option<String>) -> Element {
     let can_fwd = tabs.pos + 1 < tabs.history.len();
 
     // Visible window of lines.
-    let loaded = content.read().clone().flatten();
+    // Until it's read: the file as last read, if it hasn't changed since.
+    let loaded = content.read().clone().flatten().or_else(|| {
+        let p = active.as_deref()?;
+        let (was, l) = crate::keep::recall::<(Stamp, Loaded)>(&format!("file:{p}"))?;
+        (stamp(p) == Some(was)).then_some(l)
+    });
     let editing = matches!(loaded, Some(Loaded::Text { .. }));
     let dirty = super::editor::DIRTY();
 

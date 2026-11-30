@@ -335,6 +335,25 @@ pub fn set_queues(queues: &HashMap<String, Vec<Queued>>) {
     save();
 }
 
+/// What the side panel read last (a folder's git state, a file's diff, the
+/// files of a folder): shown at once when it shows that chat again, while
+/// it's read afresh. In memory only, for this run.
+fn recalled() -> &'static Mutex<HashMap<String, Box<dyn std::any::Any + Send>>> {
+    static MEM: OnceLock<Mutex<HashMap<String, Box<dyn std::any::Any + Send>>>> = OnceLock::new();
+    MEM.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// What was last [`remember`]ed as `key`.
+pub fn recall<T: Clone + 'static>(key: &str) -> Option<T> {
+    recalled().lock().ok()?.get(key)?.downcast_ref::<T>().cloned()
+}
+
+pub fn remember<T: Send + 'static>(key: String, v: T) {
+    if let Ok(mut m) = recalled().lock() {
+        m.insert(key, Box::new(v));
+    }
+}
+
 /// Something a chat's tab holds (`name`: "browser", "terminals", …).
 pub fn value<T: DeserializeOwned>(key: &str, name: &str) -> Option<T> {
     let v = kept().lock().ok()?.chats.get(key)?.get(name)?.clone();

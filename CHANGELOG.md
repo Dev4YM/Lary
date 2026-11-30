@@ -5,6 +5,32 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.56 — 2026-11-30
+
+### New
+
+- Claude Code's task list (its TaskCreate and TaskUpdate tools) shows as the chat's to-dos, carried on from earlier turns
+- Pasted text stays in the box up to 900 lines (or 100,000 characters); only more than that becomes an attachment
+- The @ and / menus are paths: /reasoning: opens Reasoning, /model:op searches the models, @files:src/ui/ that folder, and picking a page writes its path; @ has one Sessions page (Lary's chats and the harnesses' own, @chats: too) and Upload files; the + menu lists a file, a session, a subagent, the diff, the agent's commands and skills, plan mode, fork and MCP servers
+- The chat area splits into widgets: up to four chats side by side, stacked or in quarters, each with its own composer, a ⋯ menu for the widget (split right or down, swap, show alone, close) and the chat, and its tab's right-click menu; the one in focus as it is, the others greyed a little until pressed; the lines between them drag to size them; the side panel stays open on the chat in focus; every chat on screen is marked in the sidebar
+- The side panel shows a chat's changes, its diffs (open or folded as left), its files and file list at once when it shows that chat again, as last read while they're read afresh; a file opened from outside the chat's folder shows from its own folder
+- Links in an agent's words open: pages in your browser (an address written bare is a link too), files and folders in the side panel's Files, each file or folder with an icon of its kind (braces for settings files, code, text, images, a folder), as are pull requests, issues and commits
+- Settings → About → Storage: how much Lary takes on this computer, opening to a bar and a list of what for (chats, deleted chats, attachments, the browser's engine and data, the window's cache, agent accounts and runtimes, pictures, caches, updates, settings), each with its share and its exact size under the pointer
+- Every chat in the sidebar has the same status dot, pinned or not, its agent's icon at the right before the time (giving way first to a long title, fading from its left edge); resting on a chat opens a card beside the sidebar in place of the tooltip: its agent and project, how long ago (or working, or waiting for you), its full title, where it runs, its model and its changes, row to row at once
+- Dragging to reorder projects, the side panel's tabs, browser tabs and queued messages: the item lifts and follows the pointer both ways, drawn over everything (no list edge cuts it or its shadow), the others slide aside where it would land and the drop settles it there (Esc puts it back); a tab pulled well off its row becomes a chat or page dragged into the window
+- Every chat has one row of tabs of its own, alone or in a widget: its tab and its subagents', then the tools opened in it from its + (Files, Terminal, Browser, Changes, Background Tasks, or a file or page by its name), shown in the chat's place, dragged into any order and kept with the chat (a tool shows in one place at a time: the side panel offers to take it back); the side panel's merge button is now full screen, over the whole chat area and out again, and a widget goes full screen over the others the same way
+
+### Fixed
+
+- An edit being written keeps one height once it's past three lines: a window on its newest lines, the latest at the foot and the older ones fading out at the top (the card grew and shrank as lines came in)
+- A pinned chat shows only under Pinned in the sidebar, not in its project's list as well; it stays that project's chat
+- A chat in the Home project names it in the header (Home, or what you renamed it to), as other chats name their project
+- The model picker opens in one piece (its card no longer shows alone a moment before the list, and its dots are drawn before it opens), and the reasoning bar's dots are a crisp grid in rows at the same heights at any screen scale, travelling with the knob, lighter at a lower level, a new level still stirring those along its way
+- A project whose chats are all pinned stays listed in the sidebar
+- The side panel is one for every chat: open or shut for all, with the same tabs, its button at the window's right edge, showing the chat in focus (an empty widget in focus: its empty state); pressing an empty widget focuses it, and a chat opened from the sidebar goes into it; only the window's top bar moves the window, no chat's header
+- What's picked or typed in an agent's question (and a request's note) stays until it's answered: when its chat leaves a widget for a view of its own, when you come back to the chat, after a restart
+- The button over words selected in an agent's reply is Add to chat, solid under the pointer, and stays while the chats go on around it (another agent writing, the reply still coming, a scroll elsewhere) until you click or type elsewhere
+- Lary stays quick with chats writing side by side: a chat's scrolling stays in the window (the app hears of it once it settles), the working spinner turns and the shimmer steps without repainting the window every frame, a reply being written is followed a line at a time, tab rows are measured only when they change, and nothing draws frames while idle (with two chats writing, the window does about half the work it did)
 ## 0.1.55 — 2026-11-30
 
 ### New

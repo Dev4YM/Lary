@@ -72,8 +72,7 @@ pub fn commit_message(title: &str, summary: &str) -> String {
 #[component]
 pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
     let mut app = use_app();
-    let right_open = use_ui(|u| u.right_open)();
-    let (merged_on, on_chat) = use_ui(|u| (u.merged, u.on_chat))();
+    let (right_open, panel_full) = use_ui(|u| (u.right_open, u.panel_full))();
     let loaded = app.open.read().contains_key(&id);
     // The chat area split into widgets, this chat's among them.
     let panes = app.panes.read().clone().filter(|p| p.count() > 1 && p.has(&id));
@@ -88,15 +87,14 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
     // With the session rail, the header runs the whole width and the rail
     // sits under it; beside the panel, the chat's column keeps its header.
     let rail = !right_open;
-    // The chat and the side panel as one: one row of tabs, one shown.
-    let merged = merged_on && right_open;
+    // One of the chat's own tools shown in its place.
+    let tool = super::right::chat_tools(&id).shown;
     let col_class = format!(
-        "chat-col primary{}{}{}{}{}",
-        if right_open && !merged { " fixed" } else { "" },
+        "chat-col primary{}{}{}{}",
+        if right_open { " fixed" } else { "" },
         if rail { " bare" } else { "" },
         if sub.is_some() { " showing-sub" } else { "" },
-        if merged { " merged" } else { "" },
-        if merged && !on_chat { " panel-on" } else { "" },
+        if tool.is_some() { " tool-on" } else { "" },
     );
     rsx! {
         div { class: "agent-frame with-toggle",
@@ -104,32 +102,25 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
         if rail {
             ChatHeader { id: id.clone() }
         }
-        div { class: "agent-body",
+        div { class: if right_open && panel_full { "agent-body panel-full" } else { "agent-body" },
             div {
                 class: "{col_class}",
                 "data-session": "{id}",
                 if !rail {
-                    ChatHeader { id: id.clone(), merged }
+                    ChatHeader { id: id.clone() }
                 }
-                // The chat stays laid out under a subagent's transcript (or,
-                // merged, under the panel's tab shown), so going back finds
-                // it as it was.
+                // The chat stays laid out under a subagent's transcript or a
+                // tool of its own, so going back finds it as it was.
                 ChatColumn { id: id.clone(), input_id: "composer-input" }
-                // Merged, a panel tab shown takes the place of a subagent's
-                // transcript too (drawn over it, it left the tab blank).
-                if let Some(tool) = sub.clone().filter(|_| !merged || on_chat) {
-                    div { key: "{tool}", class: "sub-layer",
-                        super::tasks::SubagentTranscript { session_id: id.clone(), tool_id: tool }
+                if let Some(st) = sub.clone().filter(|_| tool.is_none()) {
+                    div { key: "{st}", class: "sub-layer",
+                        super::tasks::SubagentTranscript { session_id: id.clone(), tool_id: st }
                     }
                 }
-                if merged && !on_chat {
-                    div { class: "right-pane merged-pane",
-                        div { class: "rp-body",
-                            super::right::PanelBody { id: id.clone() }
-                        }
-                    }
+                if let Some(t) = tool {
+                    ToolLayer { id: id.clone(), tab: t }
                 }
-                if right_open && !merged {
+                if right_open {
                     div {
                         class: if dragging() { "resizer dragging" } else { "resizer" },
                         title: "Drag to resize · double-click to fit the window",
@@ -146,9 +137,7 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
                     }
                 }
             }
-            if merged {
-                // In the chat's column, above.
-            } else if right_open {
+            if right_open {
                 RightPane { id: id.clone() }
             } else {
                 SessionRail { id: id.clone() }
@@ -575,10 +564,10 @@ fn head_info(s: &Session, home: &str) -> HeadInfo {
     }
 }
 
-/// The chat's header; merged with the side panel (`merged`), its one row of
-/// tabs: the chat's, then the panel's.
+/// The chat's header: its row of tabs (its own and its subagents', then
+/// the tools opened in it, then "+").
 #[component]
-fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
+fn ChatHeader(id: String) -> Element {
     let mut app = use_app();
     let id_m = id.clone();
     let info = use_memo(move || {
@@ -598,16 +587,13 @@ fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
                 Icon { i: env_icon, size: 14, stroke: 1.5 }
                 span { class: "nm", dir: "auto", "{name}" }
             }
-            // Merged: the chat's tabs and the panel's are one row that
-            // scrolls as a whole, not two that each squeeze their tabs.
-            if merged {
-                div { class: "merged-tabs",
-                    TabStrip {}
-                    super::right::PanelTabs { id: id.clone(), merged: true }
-                }
-            } else {
+            // One row that scrolls as a whole, not two that each squeeze
+            // their tabs.
+            div { class: "tab-row",
                 TabStrip {}
+                ToolTabs { id: id.clone() }
             }
+            ToolAdd { id: id.clone() }
             div { class: "grow" }
             if let Some((number, url, repo)) = h.pr.clone() {
                 button { class: "head-link", title: "{repo} · {url}", onclick: move |_| { let _ = open::that(&url); },
@@ -651,10 +637,103 @@ fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
                     MenuItem { label: "Delete".to_string(), icon: Some(I::Trash), danger: true, onclick: move |_| { menu.set(false); app.ui.write().modal = Some(Modal::ConfirmDelete(id_h.clone())); } }
                 }
             }
-            if merged {
-                button { class: "icon-btn", title: "Split: the side panel beside the chat again",
-                    onclick: move |_| super::right::set_merged(app, false),
-                    Icon { i: I::Columns2, size: 15, stroke: 1.5 }
+        }
+    }
+}
+
+/// A tool of the chat's own shown in its place, under its header.
+#[component]
+fn ToolLayer(id: String, tab: RightTab) -> Element {
+    rsx! {
+        div { class: "tool-layer",
+            super::right::ToolBody { key: "{tab:?}-{id}", id: id.clone(), tab, in_chat: true }
+        }
+    }
+}
+
+/// The tools opened in chat `id`, tabs after its own: one shows in the
+/// chat's place, the chat's tab shows the chat again; dragged into another
+/// order; the middle button or "×" closes one.
+#[component]
+fn ToolTabs(id: String) -> Element {
+    let tools = super::right::chat_tools(&id);
+    if tools.tabs.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "tool-tabs", role: "tablist", "data-sort": "chat-tools", "data-sort-axis": "x", "data-sort-scope": "{id}",
+            for t in tools.tabs.iter().copied() {
+                {
+                    let (icon, label, _) = super::right::tab_meta(t);
+                    let on = tools.shown == Some(t);
+                    let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
+                    rsx! {
+                        div { key: "{label}", class: if on { "ctab tool on" } else { "ctab tool" }, role: "tab", title: "{label}", "data-sort-key": "{label}",
+                            onclick: move |_| super::right::open_chat_tool(&i1, t),
+                            onmousedown: move |e| {
+                                if e.trigger_button() == Some(MouseButton::Auxiliary) {
+                                    e.prevent_default();
+                                    super::right::close_chat_tool(&i2, t);
+                                }
+                            },
+                            span { class: "ic", Icon { i: icon, size: 14, stroke: 1.5 } }
+                            span { class: "t", "{label}" }
+                            button { class: "x", title: "Close tab",
+                                onclick: move |e| { e.stop_propagation(); super::right::close_chat_tool(&i3, t); },
+                                Icon { i: I::X, size: 12 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "+" after a chat's tabs: a tool to open in the chat, or a file or page
+/// by its name or address.
+#[component]
+fn ToolAdd(id: String) -> Element {
+    let mut app = use_app();
+    let mut open = use_signal(|| false);
+    let mut q = use_signal(String::new);
+    let id_q = id.clone();
+    let mut go = move |_: ()| {
+        let v = q.read().trim().to_string();
+        open.set(false);
+        q.set(String::new());
+        let page = v.contains("://") || v.starts_with("localhost") || v.contains('.') && !v.contains(' ') && !v.contains('\\') && !v.contains('/');
+        if page {
+            app.ui.write().browser_url = if v.contains("://") { v } else { format!("http://{v}") };
+            super::right::open_chat_tool(&id_q, RightTab::Browser);
+        } else {
+            app.ui.write().reveal_file = if v.is_empty() { None } else { Some(v) };
+            super::right::open_chat_tool(&id_q, RightTab::Files);
+        }
+    };
+    rsx! {
+        div { class: "menu-anchor tool-add",
+            button { class: "icon-btn", title: "New tab", onclick: move |_| open.set(true), Icon { i: I::Plus, size: 16, stroke: 1.5 } }
+            Dropdown { open, up: false,
+                div { class: "menu-search", style: "padding: 8px 10px 10px;",
+                    Icon { i: I::Search, size: 14 }
+                    input { placeholder: "Open any file, URL, …", autofocus: true, value: "{q}",
+                        oninput: move |e| q.set(e.value()),
+                        onkeydown: move |e| if e.key() == Key::Enter { go(()) },
+                    }
+                }
+                for t in [RightTab::Files, RightTab::Terminal, RightTab::Browser, RightTab::Changes, RightTab::Tasks] {
+                    {
+                        let (i, label, _) = super::right::tab_meta(t);
+                        let id = id.clone();
+                        rsx! {
+                            button { key: "{label}", class: "menu-item", style: "height: 32px;",
+                                onclick: move |_| { open.set(false); super::right::open_chat_tool(&id, t); },
+                                span { class: "muted", Icon { i, size: 15, stroke: 1.5 } }
+                                span { "{label}" }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -689,7 +768,10 @@ const INPUT_IDS: [&str; 4] = ["composer-input", "composer-input-2", "composer-in
 /// focus.
 #[component]
 fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
-    let right_open = use_ui(|u| u.right_open)();
+    let (right_open, panel_full) = use_ui(|u| (u.right_open, u.panel_full))();
+    // A widget full screen, the others out of the way until it's out again.
+    let full = use_ui(|u| u.pane_full.clone())().filter(|k| tree.has(k));
+    let area = if full.is_some() { "panes-area has-full" } else { "panes-area" };
     // An empty widget pressed is in focus instead of the chat.
     let pick = use_ui(|u| u.pane_focus.clone())().filter(|k| tree.has(k));
     let chat = active.clone();
@@ -702,9 +784,9 @@ fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
         // head when it's open), as beside one chat.
         div { class: "agent-frame with-toggle",
             PanelToggle {}
-            div { class: if right_open { "agent-body panes-on panel-open" } else { "agent-body panes-on" },
-                div { class: "panes-area",
-                    PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order }
+            div { class: format!("agent-body panes-on{}{}", if right_open { " panel-open" } else { "" }, if right_open && panel_full { " panel-full" } else { "" }),
+                div { class: area,
+                    PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order, full }
                 }
                 if right_open {
                     if pick.is_some() {
@@ -725,24 +807,25 @@ fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
 /// One part of the split: a split in two (sides and the line between), or
 /// a widget.
 #[component]
-fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_right: Option<String>, order: Vec<String>) -> Element {
+fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_right: Option<String>, order: Vec<String>, full: Option<String>) -> Element {
     match node {
         Panes::Split { across, at, a, b } => rsx! {
             div { class: if across { "pane-split across" } else { "pane-split stacked" },
                 div { class: "pane-slot", style: "flex: {at:.4} 1 0;",
-                    PaneNode { node: *a, path: format!("{path}a"), active: active.clone(), sub: sub.clone(), top_right: top_right.clone(), order: order.clone() }
+                    PaneNode { node: *a, path: format!("{path}a"), active: active.clone(), sub: sub.clone(), top_right: top_right.clone(), order: order.clone(), full: full.clone() }
                 }
                 div { class: "pane-line", "data-path": "{path}", title: "Drag to resize" }
                 div { class: "pane-slot", style: "flex: {1.0 - at:.4} 1 0;",
-                    PaneNode { node: *b, path: format!("{path}b"), active, sub, top_right, order }
+                    PaneNode { node: *b, path: format!("{path}b"), active, sub, top_right, order, full }
                 }
             }
         },
         Panes::Chat(id) => {
             let i = order.iter().position(|k| *k == id).unwrap_or(0);
             let on = active == id;
+            let is_full = full.as_deref() == Some(id.as_str());
             rsx! {
-                ChatWidget { key: "{id}", id: id.clone(), active: on, first: i == 0, top_right: top_right.as_deref() == Some(id.as_str()), input_id: INPUT_IDS[i.min(3)], sub: sub.filter(|_| on) }
+                ChatWidget { key: "{id}", id: id.clone(), active: on, first: i == 0, top_right: top_right.as_deref() == Some(id.as_str()) || is_full, input_id: INPUT_IDS[i.min(3)], sub: sub.filter(|_| on), full: is_full }
             }
         }
         Panes::Pick(n) => {
@@ -757,17 +840,28 @@ fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_
 
 /// A chat in a widget: its header, then the chat itself.
 #[component]
-fn ChatWidget(id: String, active: bool, first: bool, top_right: bool, input_id: &'static str, sub: Option<String>) -> Element {
+fn ChatWidget(id: String, active: bool, first: bool, top_right: bool, input_id: &'static str, sub: Option<String>, full: bool) -> Element {
+    let tool = super::right::chat_tools(&id).shown;
     // Not in focus: greyed a little (`dim`), a first press focusing it.
-    let cls = format!("pane chat-col{}{}{}", if active { " active" } else { " preview dim" }, if first { " first" } else { "" }, if top_right { " top-right" } else { "" });
+    let cls = format!(
+        "pane chat-col{}{}{}{}{}",
+        if active { " active" } else { " preview dim" },
+        if first { " first" } else { "" },
+        if top_right { " top-right" } else { "" },
+        if tool.is_some() { " tool-on" } else { "" },
+        if full { " full" } else { "" },
+    );
     rsx! {
         div { class: "{cls}", "data-session": "{id}", "data-pane": "{id}",
-            WidgetHeader { id: id.clone() }
+            WidgetHeader { id: id.clone(), full }
             ChatColumn { id: id.clone(), input_id }
-            if let Some(tool) = sub {
-                div { key: "{tool}", class: "sub-layer",
-                    super::tasks::SubagentTranscript { session_id: id.clone(), tool_id: tool }
+            if let Some(st) = sub.filter(|_| tool.is_none()) {
+                div { key: "{st}", class: "sub-layer",
+                    super::tasks::SubagentTranscript { session_id: id.clone(), tool_id: st }
                 }
+            }
+            if let Some(t) = tool {
+                ToolLayer { id: id.clone(), tab: t }
             }
         }
     }
@@ -798,9 +892,10 @@ fn WidgetMenuItems(pane: String, chat: bool, menu: Signal<bool>) -> Element {
 }
 
 /// A widget's header: its chat's tab (right-click for the tab's menu,
-/// double-click to rename) and the "⋯" menu for the widget and the chat.
+/// double-click to rename), the tools opened in it and "+", full screen
+/// and the "⋯" menu for the widget and the chat.
 #[component]
-fn WidgetHeader(id: String) -> Element {
+fn WidgetHeader(id: String, full: bool) -> Element {
     let mut app = use_app();
     let id_m = id.clone();
     let info = use_memo(move || app.sessions.read().iter().find(|s| s.id == id_m).map(|s| (s.title.clone(), s.agent.clone(), s.pinned, s.archived)));
@@ -808,10 +903,14 @@ fn WidgetHeader(id: String) -> Element {
     let (title, agent, pinned, archived) = info().unwrap_or_else(|| ("Agent".into(), lary_core::AgentKind::ClaudeCode, false, false));
     let menu = use_signal(|| false);
     let (i1, i2, i3, i4, i5, i6, i7) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let (i8, i9) = (id.clone(), id.clone());
+    let tool_shown = super::right::chat_tools(&id).shown.is_some();
     rsx! {
         div { class: "main-head pane-head split-head",
-            div { class: "ctab on", role: "tab", title: "{agent.display_name()} · {title}",
+            div { class: "tab-row",
+            div { class: if tool_shown { "ctab" } else { "ctab on" }, role: "tab", title: "{agent.display_name()} · {title}",
                 "data-ctx": "tab",
+                onclick: move |_| super::right::show_chat(&i8),
                 "data-drag-session": "{id}",
                 "data-drag-title": "{title}",
                 ondoubleclick: move |_| app.ui.write().modal = Some(Modal::Rename(i1.clone())),
@@ -825,7 +924,24 @@ fn WidgetHeader(id: String) -> Element {
                 }
                 span { class: "t", dir: "auto", "{title}" }
             }
+            ToolTabs { id: id.clone() }
+            }
+            ToolAdd { id: i9 }
             div { class: "grow" }
+            button { class: "icon-btn", title: if full { "Exit full screen" } else { "Full screen" },
+                onclick: {
+                    let id = id.clone();
+                    move |_| {
+                        app.ui.write().pane_full = if full { None } else { Some(id.clone()) };
+                        // Full screen, it's the one in focus.
+                        if !full {
+                            app.ui.write().pane_focus = None;
+                            app.open_session(&id);
+                        }
+                    }
+                },
+                Icon { i: if full { I::Minimize2 } else { I::Maximize2 }, size: 15, stroke: 1.5 }
+            }
             div { class: "menu-anchor",
                 button { class: "icon-btn", title: "Widget and chat", onclick: { let mut menu = menu; move |_| menu.set(true) }, Icon { i: I::More, size: 16 } }
                 Dropdown { open: menu, up: false, right: true,
@@ -902,8 +1018,8 @@ pub fn TabStrip() -> Element {
     let app = use_app();
     let tabs = app.window_tabs();
     let view = app.view.read().clone();
-    // Merged with the side panel, one of its tabs shown instead.
-    let panel_shown = use_ui(|u| u.merged && u.right_open && !u.on_chat)();
+    // One of the chat's own tools shown instead.
+    let tool_shown = view.session_id().is_some_and(|id| super::right::chat_tools(id).shown.is_some());
     let active = tabs.iter().position(|t| t.view == view);
     use_effect(use_reactive!(|active| {
         if active.is_some() {
@@ -920,7 +1036,7 @@ pub fn TabStrip() -> Element {
                 }
             },
             for t in tabs {
-                ChatTabChip { key: "{tab_key(&t.view)}", active: t.view == view && !panel_shown, tab: t }
+                ChatTabChip { key: "{tab_key(&t.view)}", active: t.view == view && !tool_shown, tab: t }
             }
         }
     }
@@ -985,8 +1101,10 @@ fn ChatTabChip(tab: ChatTab, active: bool) -> Element {
             "data-drag-session": if sub.is_none() { "{sid}" } else { "" },
             "data-drag-title": "{label}",
             onclick: move |_| {
-                // Merged with the side panel: the chat shows again.
-                app.ui.write().on_chat = true;
+                // One of its tools shown: the chat (or subagent) again.
+                if let Some(id) = v1.session_id() {
+                    super::right::show_chat(id);
+                }
                 app.navigate(v1.clone());
             },
             ondoubleclick: move |_| {

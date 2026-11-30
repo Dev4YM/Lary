@@ -1482,26 +1482,35 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .rp-tabs::-webkit-scrollbar-thumb, .browser-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
 .rp-tabs:hover::-webkit-scrollbar-thumb, .browser-tabs:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg-3) 45%, transparent); }
 .rp-tab { cursor: pointer; flex-shrink: 0; user-select: none; padding: 0 4px 0 10px; }
-/* The chat and the side panel as one: one row of tabs (the chat's, then the
-   panel's, alike), and the panel's tab shown lies over the chat, which stays
-   laid out under it, as it was when its tab comes back. */
-.chat-col.merged > .main-head .rp-tab { font-size: var(--ui-md); padding: 0 4px 0 9px; gap: 7px; }
-/* One row: it scrolls as a whole (the wheel too, a thin bar on hover). */
-.merged-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; }
-.merged-tabs > .tab-strip, .merged-tabs > .rp-tabs { flex: none; overflow: visible; }
-.merged-tabs::-webkit-scrollbar { height: 3px; }
-.merged-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
-.merged-tabs:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg-3) 45%, transparent); }
+/* A chat's row of tabs: its own and its subagents', then the tools opened in
+   it (alike), one row that scrolls as a whole (the wheel too, a thin bar on
+   hover); a tool shown lies over the chat, which stays laid out under it,
+   as it was when its tab comes back. */
+.tab-row { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; }
+.tab-row > .tab-strip, .tab-row > .tool-tabs { flex: none; overflow: visible; }
+.tab-row::-webkit-scrollbar { height: 3px; }
+.tab-row::-webkit-scrollbar-thumb { background: transparent; border-radius: 3px; }
+.tab-row:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg-3) 45%, transparent); }
+.tool-tabs { display: flex; align-items: center; gap: 2px; }
+.ctab.tool { cursor: pointer; user-select: none; flex-shrink: 0; }
+.ctab.tool:not(.on):hover { background: var(--hover); }
+.ctab.tool .x { opacity: 0; }
+.ctab.tool:hover .x, .ctab.tool.on .x { opacity: 1; }
+.tool-add { flex-shrink: 0; }
+.chat-col.tool-on > :not(.main-head):not(.tool-layer) { visibility: hidden; }
+.chat-col > .tool-layer { position: absolute; top: 44px; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-top: 1px solid var(--border); }
+.chat-col.bare > .tool-layer { top: 0; }
+/* Full screen: the side panel over the whole chat area (its own tabs on
+   top), or one widget over the others, until it's out again. */
+.agent-body.panel-full > .right-pane { position: absolute; inset: 0; width: auto !important; max-width: none !important; min-width: 0; z-index: 8; border-left: 0; box-shadow: none; animation: none; }
+.agent-body.panel-full > :not(.right-pane):not(.pane-toggle) { visibility: hidden; }
+.panes-area.has-full .pane-line, .panes-area.has-full .pane-slot:not(:has(.pane.full)) { display: none; }
+.panes-area.has-full .pane-slot:has(.pane.full) { flex: 1 1 0 !important; }
 /* A row of tabs fades at an edge with more past it (set by the window's
    script): the tab cut there reads as "more this way". */
-:is(.merged-tabs, .rp-tabs, .browser-tabs, .tab-strip).more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
-:is(.merged-tabs, .rp-tabs, .browser-tabs, .tab-strip).more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
-:is(.merged-tabs, .rp-tabs, .browser-tabs, .tab-strip).more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
-.chat-col.merged > .main-head .rp-tab:hover { background: var(--hover); }
-.chat-col.merged > .main-head .rp-tab.active { background: var(--chip); }
-.agent-frame.with-toggle .chat-col.merged > .main-head { padding-right: 46px; }
-.chat-col.merged.panel-on > :not(.main-head):not(.merged-pane) { visibility: hidden; }
-.agent-body .chat-col .right-pane.merged-pane { position: absolute; top: 44px; left: 0; right: 0; bottom: 0; width: auto; min-width: 0; z-index: 5; border-left: 0; box-shadow: none; animation: none; }
+:is(.tab-row, .rp-tabs, .browser-tabs, .tab-strip).more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+:is(.tab-row, .rp-tabs, .browser-tabs, .tab-strip).more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent); }
+:is(.tab-row, .rp-tabs, .browser-tabs, .tab-strip).more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .rp-tab .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Italic letters lean past their box: room so the last isn't clipped. */
 .rp-tab.preview .t { font-style: italic; padding-right: 0.2em; }
@@ -1700,7 +1709,7 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 /* A subagent's transcript over its session's chat (which stays laid out
    underneath, hidden, so its scroll position survives). */
 /* (Merged, a panel tab shown instead: that shows, see `.panel-on`.) */
-.chat-col.showing-sub:not(.panel-on) > :not(.main-head):not(.sub-layer):not(.resizer) { visibility: hidden; }
+.chat-col.showing-sub:not(.tool-on) > :not(.main-head):not(.sub-layer):not(.resizer) { visibility: hidden; }
 .sub-layer { position: absolute; top: 44px; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; flex-direction: column; min-height: 0;
   background: var(--pane); animation: fade-in var(--t-2) ease-out; }
 .app.no-motion .sub-layer { animation: none; }
@@ -1909,7 +1918,7 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .app.sidebar-right .side-top { padding-left: 10px; padding-right: 42px; }
 .app.side-closed:not(.sidebar-right) .main-head:not(.split-head) { padding-left: 42px; }
 .agent-frame { position: relative; }
-.agent-frame > .pane-toggle.panel { right: 10px; }
+.agent-frame > .pane-toggle.panel { right: 10px; z-index: 9; }
 .app.sidebar-right.side-closed .agent-frame > .pane-toggle.panel { right: 46px; }
 .agent-frame.with-toggle > .main-head, .agent-frame .rp-head { padding-right: 46px; }
 

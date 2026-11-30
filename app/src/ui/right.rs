@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use std::collections::HashMap;
+
 use dioxus::prelude::*;
 use lary_agents::git::{self, FileStatus, PullRequest, RepoStatus};
 use lary_core::{lsf::short_path, Environment, FileDiff};
@@ -10,7 +12,7 @@ use super::{Dropdown, MenuItem};
 use crate::icons::{Icon, I};
 use crate::state::{use_app, RightTab};
 
-fn tab_meta(t: RightTab) -> (I, &'static str, &'static str) {
+pub(crate) fn tab_meta(t: RightTab) -> (I, &'static str, &'static str) {
     match t {
         RightTab::Home => (I::PanelRight, "New Tab", ""),
         RightTab::Changes => (I::Diff, "Changes", "Ctrl+E"),
@@ -21,29 +23,82 @@ fn tab_meta(t: RightTab) -> (I, &'static str, &'static str) {
     }
 }
 
-/// The chat and the side panel as one (one row of tabs, the chat's first),
-/// or apart again. Either way the chat is what shows.
-pub fn set_merged(mut app: crate::state::App, on: bool) {
-    {
-        let mut ui = app.ui.write();
-        ui.merged = on;
-        ui.on_chat = true;
-    }
-    app.update_config(|c| c.settings.panel_merged = on);
+/// A chat's own tools (Changes, Browser, …): tabs in its row after its own,
+/// and the one shown in the chat's place (none: the chat).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ChatTools {
+    #[serde(default)]
+    pub tabs: Vec<RightTab>,
+    #[serde(default)]
+    pub shown: Option<RightTab>,
 }
 
-/// The side panel beside the chat: its tabs and the tool shown.
+/// Every chat's tools as changed this run (the rest as kept, read when
+/// first shown).
+pub static CHAT_TOOLS: GlobalSignal<HashMap<String, ChatTools>> = Signal::global(HashMap::new);
+
+/// Chat `id`'s tools (re-rendering the caller when they change).
+pub fn chat_tools(id: &str) -> ChatTools {
+    if let Some(t) = CHAT_TOOLS.read().get(id) {
+        return t.clone();
+    }
+    crate::keep::value(id, "tools").unwrap_or_default()
+}
+
+/// Change chat `id`'s tools; kept with the chat.
+pub fn update_chat_tools(id: &str, f: impl FnOnce(&mut ChatTools)) {
+    let mut t = CHAT_TOOLS.peek().get(id).cloned().unwrap_or_else(|| crate::keep::value(id, "tools").unwrap_or_default());
+    let before = t.clone();
+    f(&mut t);
+    if t.shown.is_some_and(|s| !t.tabs.contains(&s)) {
+        t.shown = None;
+    }
+    if t != before {
+        crate::keep::set_value(id, "tools", &(!t.tabs.is_empty()).then_some(&t));
+        CHAT_TOOLS.write().insert(id.to_string(), t);
+    }
+}
+
+/// Open tool `tab` in chat `id` (a tab of its own, if it has none) and show it.
+pub fn open_chat_tool(id: &str, tab: RightTab) {
+    update_chat_tools(id, |t| {
+        if !t.tabs.contains(&tab) {
+            t.tabs.push(tab);
+        }
+        t.shown = Some(tab);
+    });
+}
+
+/// Close chat `id`'s tool `tab`; shown, its neighbour shows (or the chat).
+pub fn close_chat_tool(id: &str, tab: RightTab) {
+    update_chat_tools(id, |t| {
+        let Some(i) = t.tabs.iter().position(|x| *x == tab) else { return };
+        t.tabs.remove(i);
+        if t.shown == Some(tab) {
+            t.shown = t.tabs.get(i).or_else(|| i.checked_sub(1).and_then(|j| t.tabs.get(j))).copied();
+        }
+    });
+}
+
+/// Chat `id` itself shows again (not one of its tools).
+pub fn show_chat(id: &str) {
+    update_chat_tools(id, |t| t.shown = None);
+}
+
+/// The side panel beside the chat: its tabs and the tool shown; full
+/// screen, over the whole chat area until it's out again.
 #[component]
 pub fn RightPane(id: String) -> Element {
-    let app = use_app();
+    let mut app = use_app();
+    let full = crate::state::use_ui(|u| u.panel_full)();
     rsx! {
         div { class: "right-pane",
             div { class: "rp-head",
                 PanelTabs { id: id.clone() }
                 div { class: "grow" }
-                button { class: "icon-btn", title: "Merge with the chat: one row of tabs, the chat first",
-                    onclick: move |_| set_merged(app, true),
-                    Icon { i: I::Combine, size: 15, stroke: 1.5 }
+                button { class: "icon-btn", title: if full { "Exit full screen" } else { "Full screen" },
+                    onclick: move |_| app.ui.write().panel_full = !full,
+                    Icon { i: if full { I::Minimize2 } else { I::Maximize2 }, size: 15, stroke: 1.5 }
                 }
             }
             div { class: "rp-body",
@@ -53,21 +108,18 @@ pub fn RightPane(id: String) -> Element {
     }
 }
 
-/// The side panel's tabs and its "+" (beside the chat, or in the merged
-/// row after the chat's own tabs).
+/// The side panel's tabs and its "+".
 #[component]
-pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
+pub fn PanelTabs(id: String) -> Element {
     let mut app = use_app();
     let mut plus = use_signal(|| false);
     let mut q = use_signal(String::new);
     let tab = crate::state::use_ui(|u| u.right_tab)();
     let tabs = crate::state::use_ui(|u| u.right_tabs.clone())();
-    // Merged with the chat showing: none of these is the one shown.
-    let on_chat = merged && crate::state::use_ui(|u| u.on_chat)();
     // The tab shown is in view in its row, however many there are.
     let n_tabs = tabs.len();
-    use_effect(use_reactive!(|tab, n_tabs, on_chat| {
-        let _ = (tab, n_tabs, on_chat);
+    use_effect(use_reactive!(|tab, n_tabs| {
+        let _ = (tab, n_tabs);
         document::eval("requestAnimationFrame(() => document.querySelector('.rp-tabs .rp-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))");
     }));
     let _ = &id;
@@ -90,7 +142,7 @@ pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
                         {
                             let (ticon, ttitle, _) = tab_meta(t.tab);
                             let mut cls = String::from("rp-tab");
-                            if t.tab == tab && !on_chat {
+                            if t.tab == tab {
                                 cls.push_str(" active");
                             }
                             if t.preview {
@@ -117,11 +169,7 @@ pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
                                     "data-drag-session": "{drag}",
                                     "data-drag-title": "{drag_title}",
                                     title: if t.preview { "{ttitle} · Preview — double-click to keep open" } else { "{ttitle}" },
-                                    onclick: move |_| {
-                                        let mut ui = app.ui.write();
-                                        ui.right_tab = kind;
-                                        ui.on_chat = false;
-                                    },
+                                    onclick: move |_| app.ui.write().right_tab = kind,
                                     ondoubleclick: move |_| app.ui.write().keep_panel(kind),
                                     onmousedown: move |e| {
                                         if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Auxiliary) {
@@ -171,13 +219,38 @@ pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
     }
 }
 
-/// The side panel's tool shown (its tab).
+/// The side panel's tool shown (its tab); one its chat shows in its own
+/// place already says so (a tool shows in one place at a time).
 #[component]
 pub fn PanelBody(id: String) -> Element {
-    let mut app = use_app();
     let tab = crate::state::use_ui(|u| u.right_tab)();
-    let id_c = id.clone();
-    let cwd = use_memo(move || app.with_session(&id_c, |s| s.cwd()).flatten())();
+    if tab != RightTab::Home && chat_tools(&id).shown == Some(tab) {
+        let (icon, label, _) = tab_meta(tab);
+        return rsx! {
+            div { class: "rp-empty",
+                Icon { i: icon, size: 22 }
+                "{label} shows in the chat."
+                button { class: "ghost-btn", onclick: move |_| show_chat(&id), "Show it here" }
+            }
+        };
+    }
+    rsx! { ToolBody { id, tab } }
+}
+
+/// A tool for chat `id`: in the side panel, or in the chat's own place
+/// (`in_chat`).
+#[component]
+pub fn ToolBody(id: String, tab: RightTab, #[props(default)] in_chat: bool) -> Element {
+    let mut app = use_app();
+    let cwd = use_memo(use_reactive!(|id| app.with_session(&id, |s| s.cwd()).flatten()))();
+    // The browser is one surface: in a chat not in focus, its pages show
+    // once it is (pressing it focuses it).
+    let elsewhere = in_chat && tab == RightTab::Browser && app.current_id().as_deref() != Some(id.as_str());
+    if elsewhere {
+        return rsx! {
+            div { class: "rp-empty", Icon { i: I::Globe, size: 22 } "This chat's pages show while it's in focus." }
+        };
+    }
     rsx! {
                 match tab {
                     RightTab::Home => rsx! {
@@ -189,7 +262,10 @@ pub fn PanelBody(id: String) -> Element {
                                         rsx! {
                                             button { key: "{label}", class: "tile",
                                                 style: "height: 120px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card-2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--fg-2); font-size: var(--ui-md);",
-                                                onclick: move |_| app.ui.write().open_panel(t, false),
+                                                onclick: {
+                                                    let id = id.clone();
+                                                    move |_| if in_chat { open_chat_tool(&id, t) } else { app.ui.write().open_panel(t, false) }
+                                                },
                                                 Icon { i, size: 18, stroke: 1.5 }
                                                 "{label}"
                                             }

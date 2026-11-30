@@ -61,10 +61,10 @@ pub fn Root() -> Element {
             p.apply(&mut app.ui.write());
         }
     });
-    let panel = use_ui(|u| (u.right_open, u.right_tab, u.right_tabs.clone()));
+    let panel = use_ui(|u| (u.right_open, u.right_tab, u.right_tabs.clone(), u.panel_full));
     use_effect(move || {
-        let (open, tab, tabs) = panel();
-        crate::keep::set_panel(crate::keep::WINDOW, crate::keep::Panel { open, tab, tabs });
+        let (open, tab, tabs, full) = panel();
+        crate::keep::set_panel(crate::keep::WINDOW, crate::keep::Panel { open, tab, tabs, full });
     });
     // The new agent screen's picks, kept with its message.
     use_effect(move || crate::keep::set_draft(&app.draft.read()));
@@ -221,7 +221,7 @@ pub fn Root() -> Element {
             // a tab cut there reads as "more this way", not as cut off.
             if (!window.__laryTabEdges) {
               window.__laryTabEdges = true;
-              const SEL = '.merged-tabs, .rp-tabs, .browser-tabs, .tab-strip';
+              const SEL = '.tab-row, .rp-tabs, .browser-tabs, .tab-strip';
               const edge = (r) => {
                 r.classList.toggle('more-left', r.scrollLeft > 1);
                 r.classList.toggle('more-right', r.scrollLeft + r.clientWidth < r.scrollWidth - 1);
@@ -244,7 +244,7 @@ pub fn Root() -> Element {
               document.addEventListener('wheel', (e) => {
                 // The nearest such row that overflows (merged, the chat's and
                 // the panel's tabs scroll as one row).
-                const ROWS = '.merged-tabs, .rp-tabs, .browser-tabs';
+                const ROWS = '.tab-row, .rp-tabs, .browser-tabs';
                 let row = e.target.closest && e.target.closest(ROWS);
                 while (row && row.scrollWidth <= row.clientWidth) row = row.parentElement && row.parentElement.closest(ROWS);
                 if (!row || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
@@ -809,7 +809,7 @@ pub fn Root() -> Element {
                   // The chat in focus's box (split into widgets: the one in
                   // focus, never a greyed one).
                   const act = document.querySelector('.pane.active');
-                  const box = [act ? act.querySelector('.composer textarea.c-text') : document.getElementById('composer-input')].find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly);
+                  const box = [act ? act.querySelector('.composer textarea.c-text') : document.getElementById('composer-input')].find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly && !x.closest('.tool-on'));
                   // Focused now, the key's letter lands in it.
                   if (box) { box.focus(); const n = box.value.length; box.setSelectionRange(n, n); }
                 }
@@ -1624,6 +1624,16 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
                 Some("queue") => {
                     if let Some(sid) = v["scope"].as_str().filter(|s| !s.is_empty()) {
                         app.queue_move(sid, from, to);
+                    }
+                }
+                Some("chat-tools") => {
+                    if let Some(chat) = v["scope"].as_str().filter(|s| !s.is_empty()) {
+                        right::update_chat_tools(chat, |t| {
+                            if from < t.tabs.len() && to < t.tabs.len() {
+                                let x = t.tabs.remove(from);
+                                t.tabs.insert(to, x);
+                            }
+                        });
                     }
                 }
                 Some("browser-tabs") => {

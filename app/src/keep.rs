@@ -74,6 +74,9 @@ pub struct Panel {
     pub open: bool,
     pub tab: RightTab,
     pub tabs: Vec<PanelTab>,
+    /// Full screen, over the chat area.
+    #[serde(default)]
+    pub full: bool,
 }
 
 impl Panel {
@@ -81,6 +84,7 @@ impl Panel {
         ui.right_open = self.open;
         ui.right_tab = self.tab;
         ui.right_tabs = self.tabs;
+        ui.panel_full = self.full;
     }
 }
 

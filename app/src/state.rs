@@ -354,10 +354,12 @@ pub struct Ui {
     /// An empty widget in focus (`pick:<n>`) instead of the chat shown: a
     /// chat opened from the sidebar goes into it.
     pub pane_focus: Option<String>,
-    /// The chat and the side panel are one, with one row of tabs.
-    pub merged: bool,
-    /// Merged: the chat shown (else the panel's tab).
-    pub on_chat: bool,
+    /// The side panel over the whole chat area (full screen), until it's
+    /// out again.
+    pub panel_full: bool,
+    /// A widget over the whole chat area (full screen), the others kept as
+    /// they are until it's out again.
+    pub pane_full: Option<String>,
     /// The side panel's active tab (`Home` when none is open).
     pub right_tab: RightTab,
     pub right_tabs: Vec<PanelTab>,
@@ -445,8 +447,6 @@ impl Ui {
             show_tab(&mut self.right_tabs, tab, keep);
         }
         self.right_tab = tab;
-        // Merged: the tab opened is the one shown.
-        self.on_chat = false;
     }
 
     /// Turn a preview tab into a regular one.
@@ -461,10 +461,6 @@ impl Ui {
         self.right_tabs.remove(i);
         if self.right_tab == tab {
             self.right_tab = self.right_tabs.get(i).or_else(|| i.checked_sub(1).and_then(|j| self.right_tabs.get(j))).map(|t| t.tab).unwrap_or(RightTab::Home);
-        }
-        // Merged, with no panel tab left: back to the chat.
-        if self.right_tabs.is_empty() {
-            self.on_chat = true;
         }
     }
 }
@@ -717,8 +713,8 @@ impl App {
             sidebar_open: true,
             right_open: cfg.settings.right_panel_open,
             pane_focus: None,
-            merged: cfg.settings.panel_merged,
-            on_chat: true,
+            panel_full: false,
+            pane_full: None,
             right_tab: RightTab::Changes,
             right_tabs: vec![PanelTab { tab: RightTab::Changes, preview: false }],
             palette_open: false,

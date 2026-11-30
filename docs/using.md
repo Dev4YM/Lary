@@ -71,7 +71,8 @@ right-click its tab for the tab's menu.
 - One widget is in focus; the others are greyed a little. Press one to
   focus it (its first press only focuses; scrolling works as it is), then
   type, answer or act in it. Typing anywhere goes to the chat in focus.
-- Drag the lines between widgets to size them.
+- Drag the lines between widgets to size them. A widget's full screen
+  button puts it over the others, and back (the others stay as they are).
 - The side panel is one for all the widgets: its button stays at the
   window's right edge, and open or shut, it is so for every chat. It shows
   the chat in focus's details (or its empty state).
@@ -221,10 +222,19 @@ nothing to show. Nothing opens it but you, or an agent using the browser in
 the chat on screen.
 Beside the chat it's never narrower than its tools need (wider on a wide
 window: the chat gives way first), and its tabs scroll sideways when they
-don't fit, with the mouse wheel too. The button at its top right merges it
-with the chat: one row of tabs, the chat's first and then the panel's,
-one shown at a time across the whole width (the button at the row's end
-splits them again; it's remembered).
+don't fit, with the mouse wheel too. The button at its top right shows it
+**full screen**, over the whole chat area with its tabs on top, and out
+again (it's remembered).
+
+**A chat's own tabs.** Every chat (alone or in a widget) has one row of
+tabs: its own and its subagents', then the tools opened in it. Its **+**
+opens Files, Terminal, Browser, Changes or Background Tasks in the chat
+itself, or a file or page by its name or address; the tool shows in the
+chat's place under its header, and the chat's tab shows the chat again
+(as it was). Drag them into another order; × or the middle button closes
+one; they stay with the chat. A tool shows in one place at a time: where
+the chat shows it, the side panel says so and can take it back ("Show it
+here"); a chat's browser pages show while it's in focus.
 
 - **Changes:** Local Changes (git) or Agent Edits, picked from the menu at
   its top (each with its file count), file by file, with discard, commit,

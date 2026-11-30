@@ -185,15 +185,12 @@ splits them again; it's remembered).
   [install.md](install.md#the-browser-engine)). It has its own profile,
   so sign in to sites there separately from your Chrome. On macOS and
   Linux it uses the system's web view. Agents drive it through Lary's
-  browser tools in tabs of their own, so the two of you never fight over a
-  page: a tab the agent opens is its own (marked with its icon), and it
-  opens behind the page you're on. While the agent works, its tabs are
-  locked: you watch, and your clicks and keys don't reach the page. Hover
-  one (or the Agent pill in the address bar) to Unlock it and use it
-  yourself; the agent is told, and it's the agent's alone again once you
-  leave it (another tab, panel or chat), or with Lock again. Your own tabs
-  the agent can read; to act in one it reserves it first, and a tab's
-  menu can Give to Agent or Take Back from Agent. A browser tool call that
+  browser tools, in the same tabs you use. An agent can lock a tab while
+  it works there: while its chat runs, your clicks and keys don't reach
+  that page, and you watch. Point at the page and it greys a little, with
+  a round button in the middle that unlocks it, so you can use it too (the
+  agent is told, and can lock it again). Menus and tooltips open over a
+  page at once, with the page live around them. A browser tool call that
   gets no answer from the page (frozen or busy) fails within two minutes
   and says so, rather than holding the agent up. Annotate mode lets you point at
   elements and send them to the agent. Drag a page into a chat as context.

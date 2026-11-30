@@ -34,12 +34,10 @@ pub struct Tab {
     pub error: Option<String>,
     /// Its DevTools are open.
     pub devtools: bool,
-    /// Reserved for the chat's agent: its browser tools work here, and while
-    /// it runs the page takes no input from the user, who watches.
-    pub agent: bool,
-    /// The user unlocked the agent's tab to use it themselves, until they
-    /// leave it (another tab, panel or chat).
-    pub unlocked: bool,
+    /// Locked for the agent (its tools lock and unlock it): while the chat
+    /// runs, the user's mouse and keys don't reach the page, which they
+    /// watch; pointing at it offers to unlock it. Unlocked, both use it.
+    pub locked: bool,
 }
 
 /// What the Browser tab shows.
@@ -186,9 +184,6 @@ struct Kept {
     /// agent working in it still finds it).
     #[serde(default)]
     ids: Vec<u64>,
-    /// Which were the agent's.
-    #[serde(default)]
-    agent: Vec<bool>,
 }
 
 /// A tab that left, and why: what the agents' tools say when a tab they
@@ -236,7 +231,6 @@ pub fn restore(owner: &str) {
         if let Some(id) = open_tab(Some(owner), &url, k.ids.get(i).copied(), true) {
             if let Some(t) = STATE.write().tabs.iter_mut().find(|t| t.id == id) {
                 t.title = title;
-                t.agent = k.agent.get(i).copied().unwrap_or(false);
             }
             ids.push(id);
         }
@@ -260,7 +254,7 @@ pub fn keep() {
         // DevTools belongs to its page's run of Chrome: not kept.
         let mine: Vec<&Tab> = st.tabs.iter().filter(|t| &t.owner == o && !t.url.starts_with("devtools://")).collect();
         let active = st.active_of(o).and_then(|a| mine.iter().position(|t| t.id == a));
-        let k = Kept { pages: mine.iter().map(|t| (t.url.clone(), t.title.clone())).collect(), active, ids: mine.iter().map(|t| t.id).collect(), agent: mine.iter().map(|t| t.agent).collect() };
+        let k = Kept { pages: mine.iter().map(|t| (t.url.clone(), t.title.clone())).collect(), active, ids: mine.iter().map(|t| t.id).collect() };
         // A browser with no tabs left keeps nothing.
         crate::keep::set_value(o, "browser", &(!k.pages.is_empty()).then_some(k));
     }
@@ -286,6 +280,20 @@ pub struct Area {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+/// Something of the app's drawn over the page area (a menu, a tooltip, the
+/// unlock button), in the window's pixels, with its corners' radius: the
+/// page is cut away there so it shows, at once, with the page live around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hole {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub r: f64,
+    /// It's the unlock button's.
+    pub unlock: bool,
 }
 
 /// What the pages report, handled on the UI side.
@@ -333,6 +341,9 @@ pub(crate) enum Ev {
     Annotate { id: u64, body: String },
     /// The picture to cover with is ready (or couldn't be taken): step aside.
     Covered { gen: u64, shot: Option<String> },
+    /// The pointer is on a locked tab's page (it can be unlocked), or left.
+    #[cfg(windows)]
+    LockHover { id: Option<u64> },
 }
 
 struct Host {
@@ -488,15 +499,22 @@ pub(crate) fn events() -> tokio::sync::mpsc::UnboundedSender<Ev> {
                     match ev {
                         Ev::Load { id, started, url } => {
                             let mut st = STATE.write();
+                            let mut moved = false;
                             if let Some(t) = st.tabs.iter_mut().find(|t| t.id == id) {
                                 t.loading = started;
                                 if !url.is_empty() {
+                                    moved = is_blank(&t.url) != is_blank(&url);
                                     t.url = url;
                                 }
                             }
                             // A new page starts without annotate mode.
                             if started && st.active == Some(id) {
                                 *ANNOTATING.write() = false;
+                            }
+                            let shown = st.active == Some(id);
+                            drop(st);
+                            if moved && shown {
+                                with_host(|h| place(h));
                             }
                             // Where back and forward lead, once it has loaded
                             // (Chrome's worker says so itself).
@@ -536,23 +554,36 @@ pub(crate) fn events() -> tokio::sync::mpsc::UnboundedSender<Ev> {
                         #[cfg(windows)]
                         Ev::Url { id, url } => {
                             let mut st = STATE.write();
+                            let mut moved = false;
                             if let Some(t) = st.tabs.iter_mut().find(|t| t.id == id) {
+                                moved = is_blank(&t.url) != is_blank(&url);
                                 t.url = url;
+                            }
+                            // From a new tab to a page (or back): the page
+                            // shows in place of Lary's New Tab (or leaves it).
+                            let shown = st.active == Some(id);
+                            drop(st);
+                            if moved && shown {
+                                with_host(|h| place(h));
                             }
                         }
                         #[cfg(windows)]
                         Ev::Gone { id } => close_tab_as(id, "the page closed itself"),
                         #[cfg(windows)]
                         Ev::Popup { id, url, from, background } => {
-                            let opener = from.and_then(|f| STATE.peek().tabs.iter().find(|t| t.id == f).map(|t| (t.owner.clone(), t.agent)));
-                            let agent = opener.as_ref().is_some_and(|o| o.1);
-                            adopt_tab(opener.map(|o| o.0).as_deref(), &url, id, background || agent);
-                            if agent {
+                            // From a locked tab (the agent at work): behind,
+                            // and locked too.
+                            let opener = from.and_then(|f| STATE.peek().tabs.iter().find(|t| t.id == f).map(|t| (t.owner.clone(), t.locked)));
+                            let locked = opener.as_ref().is_some_and(|o| o.1);
+                            adopt_tab(opener.map(|o| o.0).as_deref(), &url, id, background || locked);
+                            if locked {
                                 if let Some(t) = STATE.write().tabs.iter_mut().find(|t| t.id == id) {
-                                    t.agent = true;
+                                    t.locked = true;
                                 }
                             }
                         }
+                        #[cfg(windows)]
+                        Ev::LockHover { id } => *LOCK_HOVER.write() = id,
                         #[cfg(windows)]
                         Ev::EngineProgress { done, total } => *ENGINE.write() = Engine::Fetching { done, total },
                         #[cfg(windows)]
@@ -673,20 +704,6 @@ pub fn new_tab(url: &str) -> Option<u64> {
 /// is built a moment later (see `build_pending`).
 pub fn new_tab_in(owner: Option<&str>, url: &str) -> Option<u64> {
     open_tab(owner, url, None, true)
-}
-
-/// A tab for `owner`'s agent, reserved for it. It's shown unless the user is
-/// on a page of their own in that browser (the agent doesn't pull them away).
-pub fn new_agent_tab(owner: &str, url: &str) -> Option<u64> {
-    let busy = {
-        let st = STATE.peek();
-        owner == st.owner && st.active.and_then(|a| st.tabs.iter().find(|t| t.id == a)).is_some_and(|t| !t.agent && !is_blank(&t.url))
-    };
-    let id = open_tab(Some(owner), url, None, !busy)?;
-    if let Some(t) = STATE.write().tabs.iter_mut().find(|t| t.id == id) {
-        t.agent = true;
-    }
-    Some(id)
 }
 
 /// Tab ids the engine gives pop-ups start here: kept ids below it are
@@ -854,13 +871,8 @@ pub fn activate(id: u64) {
         st.last.insert(owner, id);
         return;
     }
-    let moved = st.active != Some(id);
     st.active = Some(id);
     drop(st);
-    // Leaving a tab the user unlocked gives it back to the agent.
-    if moved {
-        relock_all();
-    }
     with_host(|h| {
         h.active = Some(id);
         place(h);
@@ -877,9 +889,6 @@ pub fn set_owner(owner: &str) {
     if let Some(a) = st.active {
         st.last.insert(prev, a);
     }
-    drop(st);
-    relock_all();
-    let mut st = STATE.write();
     let active = st.last.remove(owner).filter(|id| st.tabs.iter().any(|t| t.id == *id)).or_else(|| st.tabs.iter().rev().find(|t| t.owner == owner).map(|t| t.id));
     st.active = active;
     drop(st);
@@ -925,78 +934,47 @@ fn tab_name(t: &Tab) -> String {
     format!("tab {} ({})", t.id, title.chars().take(60).collect::<String>())
 }
 
-/// The agent reserves tab `id` of its chat `owner` (its tools act there).
-pub fn reserve(id: u64, owner: &str) -> Result<(), String> {
+/// Lock tab `id` of chat `owner` for its agent (its tools ask): while the
+/// chat runs, the user watches it and can't use the page until they unlock it.
+pub fn lock(id: u64, owner: &str) -> Result<(), String> {
     let mut st = STATE.write();
     let t = st.tabs.iter_mut().find(|t| t.id == id && t.owner == owner).ok_or_else(|| format!("Tab {id} isn't open in this chat's browser."))?;
-    t.agent = true;
-    t.unlocked = false;
-    drop(st);
-    keep();
+    t.locked = true;
     Ok(())
 }
 
-/// The user hands tab `id` to its chat's agent.
-pub fn give_to_agent(id: u64) {
+/// Unlock tab `id`: by the agent, or by the user from the page itself
+/// (`by_user`: the agent is told, as the page may change under it).
+pub fn unlock(id: u64, by_user: bool) {
     let mut st = STATE.write();
-    let Some(t) = st.tabs.iter_mut().find(|t| t.id == id && !t.agent) else { return };
-    t.agent = true;
-    t.unlocked = false;
+    let Some(t) = st.tabs.iter_mut().find(|t| t.id == id && t.locked) else { return };
+    t.locked = false;
     let (owner, name) = (t.owner.clone(), tab_name(t));
     drop(st);
-    tell_agent(&owner, format!("The user gave you {name}: it's yours to work in."));
-    keep();
-}
-
-/// Tab `id` stops being the agent's: given back by the agent, or taken back
-/// by the user (`by_user`: the agent is told).
-pub fn release(id: u64, by_user: bool) {
-    let mut st = STATE.write();
-    let Some(t) = st.tabs.iter_mut().find(|t| t.id == id && t.agent) else { return };
-    t.agent = false;
-    t.unlocked = false;
-    let (owner, name) = (t.owner.clone(), tab_name(t));
-    drop(st);
-    set_locked(id, false);
+    *LOCK_HOVER.write() = None;
     if by_user {
-        tell_agent(&owner, format!("The user took {name} back: it's theirs now, not yours. tabs_create opens one of your own."));
-    }
-    keep();
-}
-
-/// The user unlocks the agent's tab `id` to use it themselves for now.
-pub fn unlock(id: u64) {
-    let mut st = STATE.write();
-    let Some(t) = st.tabs.iter_mut().find(|t| t.id == id && t.agent && !t.unlocked) else { return };
-    t.unlocked = true;
-    let (owner, name) = (t.owner.clone(), tab_name(t));
-    drop(st);
-    tell_agent(&owner, format!("The user unlocked your {name} to use it themselves: the page may change under you. It's yours alone again once they leave it."));
-}
-
-/// The user is done with the agent's tab `id` they unlocked: it's the
-/// agent's alone again (they watch).
-pub fn relock(id: u64) {
-    let mut st = STATE.write();
-    let Some(t) = st.tabs.iter_mut().find(|t| t.id == id && t.unlocked) else { return };
-    t.unlocked = false;
-    let (owner, name) = (t.owner.clone(), tab_name(t));
-    drop(st);
-    tell_agent(&owner, format!("The user is done with your {name}: it's yours alone again."));
-}
-
-/// The user left the Browser tab, a tab or the chat: tabs they unlocked go
-/// back to the agent.
-pub fn relock_all() {
-    let ids: Vec<u64> = STATE.peek().tabs.iter().filter(|t| t.unlocked).map(|t| t.id).collect();
-    for id in ids {
-        relock(id);
+        tell_agent(&owner, format!("The user unlocked {name} to use it too: the page may change under you. tabs_lock locks it again."));
     }
 }
 
-/// Whether the user's mouse and keys reach tab `id`'s page: not while the
-/// agent works there (unless they unlocked it). The agent's own input goes
-/// to the page directly either way.
+/// The locked tab the pointer is on (the page shows it can be unlocked),
+/// as the engine reports it.
+pub static LOCK_HOVER: GlobalSignal<Option<u64>> = Signal::global(|| None);
+
+/// The pointer left the unlock button: back on the page the hover goes on,
+/// elsewhere it ends.
+pub fn left_unlock() {
+    #[cfg(windows)]
+    crate::browser_cef::left_unlock();
+    #[cfg(not(windows))]
+    {
+        *LOCK_HOVER.write() = None;
+    }
+}
+
+/// Whether the user's mouse and keys reach tab `id`'s page: not while it's
+/// locked and its chat runs. The agent's own input goes to the page
+/// directly either way.
 pub fn set_locked(id: u64, locked: bool) {
     thread_local! {
         static APPLIED: RefCell<HashMap<u64, bool>> = RefCell::new(HashMap::new());
@@ -1236,7 +1214,19 @@ fn annotated(id: u64, body: &str) {
 /// The tab's page area moved, appeared (`Some`) or went away (`None`), or a
 /// menu or dialog of the app's opened over it (`covered`). Under a menu the
 /// page steps aside, leaving a picture of itself in its place.
-pub fn set_area(area: Option<Area>, covered: bool) {
+pub fn set_area(area: Option<Area>, covered: bool, holes: Vec<Hole>) {
+    // Lary's own engine cuts the page away under what's drawn over it, so
+    // only a dialog over the whole area takes the picture; the system's web
+    // views can't be cut, so anything over them does.
+    #[cfg(windows)]
+    let covered = if chrome() {
+        crate::browser_cef::set_holes(area, &holes);
+        covered
+    } else {
+        covered || !holes.is_empty()
+    };
+    #[cfg(not(windows))]
+    let covered = covered || !holes.is_empty();
     let cover = with_host(|h| {
         let newly = covered && !h.covered;
         h.area = area;

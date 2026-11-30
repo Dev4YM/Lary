@@ -26,18 +26,18 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetStockObject, InvalidateRect, ScreenToClient, HBRUSH, HDC, WHITE_BRUSH};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, GetStockObject, InvalidateRect, ScreenToClient, SetWindowRgn, HBRUSH, HDC, RGN_DIFF, WHITE_BRUSH};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDllDirectoryW};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetAsyncKeyState, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetClientRect, LoadCursorW, PostMessageW, SetCursor, SetWindowTextW, GA_ROOT, IDC_SIZENS, IDC_SIZEWE, GetCursorPos, GetWindowThreadProcessId, GetWindowRect, IsChild, IsWindowVisible, RegisterClassW, SetWindowPos, WindowFromPoint, HWND_TOP,
-    SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_SETFOCUS,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetClientRect, LoadCursorW, PostMessageW, SetCursor, SetLayeredWindowAttributes, SetWindowTextW, GA_ROOT, IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, GetCursorPos, GetWindowThreadProcessId, GetWindowRect, IsChild, IsWindowVisible, RegisterClassW, SetWindowPos, WindowFromPoint, HWND_TOP,
+    LWA_ALPHA, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
 
-use crate::browser_host::{Area, DevtoolsLayout, Dock, Ev};
+use crate::browser_host::{Area, DevtoolsLayout, Dock, Ev, Hole};
 
 // ------------------------------------------------------------- the engine
 
@@ -355,6 +355,11 @@ struct Shared {
     rect: Option<(i32, i32, i32, i32)>,
     size: (i32, i32),
     shown: Option<u64>,
+    /// Where the frame is cut away for what the app draws over the page
+    /// (frame pixels: x, y, width, height, corner radius), as applied.
+    holes: Vec<(i32, i32, i32, i32, i32)>,
+    /// Of those, the unlock button's.
+    unlock: Option<RECT>,
 }
 
 static PAGES: Mutex<Option<HashMap<u64, Page>>> = Mutex::new(None);
@@ -391,6 +396,20 @@ fn emit(ev: Ev) {
 
 /// Off to the side: still rendering, out of sight.
 const AWAY: i32 = -40_000;
+
+/// A window's place: x, y, width, height.
+type Place = (i32, i32, i32, i32);
+
+/// Where each page's and docked DevTools' window was last put.
+static PLACED: Mutex<Option<HashMap<isize, Place>>> = Mutex::new(None);
+
+/// A window just made (its handle may be one a closed window had): placed
+/// anew.
+fn fresh(h: isize) {
+    if let Some(p) = PLACED.lock().unwrap().as_mut() {
+        p.remove(&h);
+    }
+}
 
 /// Called by the browser host first: the app's window, where pages' news
 /// goes, and the annotate script.
@@ -558,6 +577,8 @@ pub fn set_input(id: u64, on: bool) {
             l.insert(id);
         }
     }
+    // The shade goes over the page, or away.
+    lay_out();
     on_ui(move || apply_input(id));
 }
 
@@ -601,6 +622,7 @@ fn created(id: u64, browser: Option<Browser>) {
         host.close_browser(1);
         return;
     }
+    fresh(hwnd);
     lay_out();
     if locked(id) {
         apply_input(id);
@@ -664,6 +686,7 @@ fn tools_created(tab: u64, browser: Option<Browser>, window: bool) {
         return;
     }
     emit(Ev::Tools { id: tab, open: true });
+    fresh(hwnd);
     if hwnd == 0 {
         // Its window comes a moment later: laid out once it's there.
         std::thread::spawn(move || {
@@ -675,6 +698,7 @@ fn tools_created(tab: u64, browser: Option<Browser>, window: bool) {
                         let t = p.get_mut(&tab)?.tools.as_mut()?;
                         if t.hwnd == 0 {
                             t.hwnd = t.browser.host()?.window_handle().0 as isize;
+                            fresh(t.hwnd);
                         }
                         Some(t.hwnd)
                     });
@@ -1251,8 +1275,159 @@ fn ensure_frame() -> bool {
     }
     let main = MAIN.load(Ordering::Relaxed);
     let Some(frame) = make_frame(main) else { return false };
-    *g = Some(Shared { frame, rect: None, size: (1200, 800), shown: None });
+    *g = Some(Shared { frame, rect: None, size: (1200, 800), shown: None, holes: Vec::new(), unlock: None });
     true
+}
+
+/// Cut the frame away where the app draws over the page (`holes`, in the
+/// window's pixels, for the area at `area`): menus, tooltips and the unlock
+/// button show through at once, over a page that stays live around them.
+/// Only a change is applied. On the app's thread (the frame is its).
+pub fn set_holes(area: Option<Area>, holes: &[Hole]) {
+    let (ax, ay) = area.map(|a| (a.x.round() as i32, a.y.round() as i32)).unwrap_or_default();
+    let local: Vec<(i32, i32, i32, i32, i32)> = if area.is_none() {
+        Vec::new()
+    } else {
+        holes
+            .iter()
+            .map(|o| {
+                let (w, h) = (o.w.ceil() as i32, o.h.ceil() as i32);
+                (o.x.floor() as i32 - ax, o.y.floor() as i32 - ay, w, h, (o.r.round() as i32).clamp(0, w.min(h) / 2))
+            })
+            .collect()
+    };
+    let unlock = holes.iter().zip(&local).find(|(o, _)| o.unlock).map(|(_, &(x, y, w, h, _))| RECT { left: x, top: y, right: x + w, bottom: y + h });
+    let frame = {
+        let mut g = SHARED.lock().unwrap();
+        let Some(s) = g.as_mut() else { return };
+        s.unlock = unlock;
+        if s.holes == local {
+            return;
+        }
+        s.holes = local.clone();
+        s.frame
+    };
+    unsafe {
+        let h = HWND(frame as *mut _);
+        if local.is_empty() {
+            let _ = SetWindowRgn(h, None, true);
+            return;
+        }
+        // Wider than any frame: it doesn't change as the frame is sized.
+        let rgn = CreateRectRgn(-32_000, -32_000, 32_000, 32_000);
+        for (x, y, w, hh, r) in local {
+            let cut = if r > 0 { CreateRoundRectRgn(x, y, x + w + 1, y + hh + 1, 2 * r, 2 * r) } else { CreateRectRgn(x, y, x + w, y + hh) };
+            let _ = CombineRgn(Some(rgn), Some(rgn), Some(cut), RGN_DIFF);
+            let _ = DeleteObject(cut.into());
+        }
+        // The window owns the region from here.
+        let _ = SetWindowRgn(h, Some(rgn), true);
+    }
+}
+
+// ------------------------------------------------------------- the lock shade
+
+/// The shade over a locked page: a see-through child of the frame above it
+/// that takes the user's mouse (the page gets none), and greys the page a
+/// little while the pointer is on it, when the unlock button shows.
+static SHADE: AtomicIsize = AtomicIsize::new(0);
+/// The locked tab the pointer is on (0: none).
+static HOVER: AtomicU64 = AtomicU64::new(0);
+/// The shade watches for the pointer leaving it.
+static TRACKING: AtomicBool = AtomicBool::new(false);
+/// How much the shade shows: all but nothing (it still takes the mouse:
+/// a layered window that shows nothing doesn't), and pointed at.
+const FAINT: u8 = 1;
+const SHADED: u8 = 30;
+/// The pointer left a window it was tracked over.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+fn make_shade(inst: HINSTANCE, frame: HWND) {
+    unsafe {
+        static CLASS: OnceLock<u16> = OnceLock::new();
+        CLASS.get_or_init(|| {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(shade_proc),
+                hInstance: inst,
+                lpszClassName: w!("LaryBrowserShade"),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: CreateSolidBrush(COLORREF(0x0018_1818)),
+                ..Default::default()
+            })
+        });
+        let Ok(shade) = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY, w!("LaryBrowserShade"), w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(frame), None, Some(inst), None) else { return };
+        let _ = SetLayeredWindowAttributes(shade, COLORREF(0), FAINT, LWA_ALPHA);
+        SHADE.store(shade.0 as isize, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn shade_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            if !TRACKING.swap(true, Ordering::Relaxed) {
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut t);
+                }
+            }
+            let shown = SHARED.lock().unwrap().as_ref().and_then(|s| s.shown);
+            hover(shown.filter(|id| locked(*id)));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            TRACKING.store(false, Ordering::Relaxed);
+            // Onto the unlock button the hover stays (the button says when
+            // the pointer leaves it).
+            if !on_unlock() {
+                hover(None);
+            }
+            return LRESULT(0);
+        }
+        // The user's clicks don't reach the page.
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_CONTEXTMENU => return LRESULT(0),
+        _ => {}
+    }
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+/// The pointer is on the unlock button (shown through the frame).
+fn on_unlock() -> bool {
+    let Some((frame, Some(r))) = SHARED.lock().unwrap().as_ref().map(|s| (s.frame, s.unlock)) else { return false };
+    let mut p = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut p).is_err() {
+            return false;
+        }
+        let _ = ScreenToClient(HWND(frame as *mut _), &mut p);
+    }
+    inside(&r, p)
+}
+
+/// The pointer is on locked tab `id`'s page (the shade greys it and the
+/// unlock button shows), or on none.
+fn hover(id: Option<u64>) {
+    let now = id.unwrap_or(0);
+    if HOVER.swap(now, Ordering::Relaxed) == now {
+        return;
+    }
+    let shade = SHADE.load(Ordering::Relaxed);
+    if shade != 0 {
+        unsafe {
+            let _ = SetLayeredWindowAttributes(HWND(shade as *mut _), COLORREF(0), if id.is_some() { SHADED } else { FAINT }, LWA_ALPHA);
+        }
+    }
+    emit(Ev::LockHover { id });
+}
+
+/// The pointer left the unlock button: still on the page's shade, the hover
+/// goes on; elsewhere it ends.
+pub fn left_unlock() {
+    let shade = SHADE.load(Ordering::Relaxed);
+    let mut p = POINT::default();
+    let on_shade = shade != 0 && unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p).0 as isize == shade };
+    if !on_shade {
+        hover(None);
+    }
 }
 
 fn make_frame(main: isize) -> Option<isize> {
@@ -1284,6 +1459,7 @@ fn make_frame(main: isize) -> Option<isize> {
         )
         .ok()?;
         FRAME.store(frame.0 as isize, Ordering::Relaxed);
+        make_shade(inst, frame);
         let _ = SetWindowSubclass(HWND(main as *mut _), Some(main_focus_proc), 0x4C52_4246, 0);
         Some(frame.0 as isize)
     }
@@ -1489,23 +1665,61 @@ fn lay_out() {
     let l = tools_at();
     // Each page, and its DevTools when they're docked beside it.
     let list: Vec<(u64, isize, Option<isize>)> = pages(|p| p.iter().filter(|(_, x)| x.hwnd != 0).map(|(id, x)| (*id, x.hwnd, x.tools.as_ref().filter(|t| !t.window && t.hwnd != 0).map(|t| t.hwnd))).collect());
-    let mv = |h: isize, (x, y, w, hh): (i32, i32, i32, i32)| unsafe {
-        // Async: the page windows are the engine thread's.
-        let _ = SetWindowPos(HWND(h as *mut _), None, x, y, w.max(1), hh.max(1), SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    };
-    for &(id, h, tools) in &list {
+    // The page coming in first, over the one leaving: switching tabs never
+    // shows the frame between them.
+    let away = |(_, y, w, hh): (i32, i32, i32, i32)| (AWAY, y, w, hh);
+    let mut order: Vec<&(u64, isize, Option<isize>)> = list.iter().collect();
+    order.sort_by_key(|&&(id, _, _)| Some(id) != shown);
+    let mut wanted: Vec<(isize, Place, bool)> = Vec::new();
+    for &&(id, h, tools) in &order {
         let [page, dev, _] = split(size, tools.is_some(), &l);
-        let away = |(_, y, w, hh): (i32, i32, i32, i32)| (AWAY, y, w, hh);
         let on = Some(id) == shown;
-        mv(h, if on { page } else { away(page) });
+        wanted.push((h, if on { page } else { away(page) }, on));
         if let Some(t) = tools {
-            mv(t, if on { dev } else { away(dev) });
+            wanted.push((t, if on { dev } else { away(dev) }, on));
+        }
+    }
+    // Where each window was last put: one already there isn't moved again.
+    // (The lock is let go before any window moves.)
+    let moves: Vec<(isize, Place, bool)> = {
+        let mut g = PLACED.lock().unwrap();
+        let placed = g.get_or_insert_with(HashMap::new);
+        placed.retain(|h, _| list.iter().any(|&(_, p, t)| p == *h || t == Some(*h)));
+        wanted
+            .into_iter()
+            .map(|(h, (x, y, w, hh), top)| (h, (x, y, w.max(1), hh.max(1)), top))
+            .filter(|&(h, to, _)| placed.insert(h, to) != Some(to))
+            .collect()
+    };
+    for (h, to, top) in moves {
+        // Async: the page windows are the engine thread's.
+        let z = if top { SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS } else { SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS };
+        unsafe {
+            let _ = SetWindowPos(HWND(h as *mut _), Some(HWND_TOP), to.0, to.1, to.2, to.3, z);
         }
     }
     let shows = list.iter().any(|&(id, _, _)| Some(id) == shown);
     let frame = HWND(frame as *mut _);
     let own = unsafe { GetWindowThreadProcessId(frame, None) == GetCurrentThreadId() };
     let wait = if own { SET_WINDOW_POS_FLAGS(0) } else { SWP_ASYNCWINDOWPOS };
+    // Over a locked page, the shade (it takes the user's mouse).
+    let shade = SHADE.load(Ordering::Relaxed);
+    if shade != 0 {
+        let s = HWND(shade as *mut _);
+        let lock = shown.filter(|id| locked(*id)).and_then(|id| list.iter().find(|x| x.0 == id));
+        unsafe {
+            match lock {
+                Some(&(_, _, tools)) => {
+                    let (x, y, w, h) = split(size, tools.is_some(), &l)[0];
+                    let _ = SetWindowPos(s, Some(HWND_TOP), x, y, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW | wait);
+                }
+                None => {
+                    let _ = SetWindowPos(s, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW | wait);
+                    hover(None);
+                }
+            }
+        }
+    }
     unsafe {
         let _ = match rect.filter(|_| shows) {
             // Above the app's own page (its webview window is a sibling).
@@ -1586,7 +1800,8 @@ fn page_to_focus() -> Option<HWND> {
     if clicked {
         let over = at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom;
         let target = unsafe { WindowFromPoint(at) };
-        return (over && in_frame(target)).then_some(target);
+        // Not the lock's shade: the page under it isn't the user's to type in.
+        return (over && in_frame(target) && target.0 as isize != SHADE.load(Ordering::Relaxed)).then_some(target);
     }
     // Kept until the app is left again: activating can set focus more than once.
     let had = HWND(PAGE_FOCUS.load(Ordering::Relaxed) as *mut _);

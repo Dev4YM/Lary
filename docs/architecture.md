@@ -57,10 +57,10 @@ Codex, Gemini CLI, Pi) also have exporters. `sync.rs` imports what changed;
   other configuration, for Customize and the `/` and `@` menus.
 - `git.rs`: changes, commits, pushes, worktrees and pull requests.
 - `browser/`: the browser views agents can drive, served to them as an MCP
-  server (`Lary mcp-browser`). An agent acts in tabs reserved for it
-  (`tabs_create`, `tabs_reserve`) and reads any; what the user does with
-  its tabs (unlock, lock again, take back, close) comes back as notes in
-  its next tool result.
+  server (`Lary mcp-browser`). An agent uses any tab of its chat's
+  browser, shared with the user, and can lock one for its work
+  (`tabs_lock`, `tabs_unlock`); what the user does with its tabs (unlock,
+  close) comes back as notes in its next tool result.
 
 ## The desktop app
 

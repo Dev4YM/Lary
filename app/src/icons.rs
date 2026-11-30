@@ -125,6 +125,7 @@ icons! {
     Sparkle => "sparkle",
     Lock => "lock",
     LockOpen => "lock-open",
+    Pointer => "mouse-pointer-2",
     Monitor => "monitor",
     Eye => "eye",
     Loader => "loader",

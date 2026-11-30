@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use super::{address, control, view_running, view_target, Cdp};
 
 const INSTRUCTIONS: &str = "Lary's browser: real browser tabs the user sees live in Lary's Browser tab (logins and cookies persist). \
-Start with tabs_context to get the tab ids. You work in tabs of your own (tabs_create opens one; tools without a tabId use yours, opening one if needed): the user watches them while you work and may unlock one to use it, which you're told about. The user's own tabs you can read; to act in one, tabs_reserve it first. \
+Start with tabs_context to get the tab ids. Every tab in this chat's browser is yours to use as well as the user's; tools without a tabId act in the one you last worked in (or the one shown, or a new one). \
+To keep the user's mouse and keys off a tab while you work in it, lock it with tabs_lock; they watch it then, and may unlock it to use it too, which you're told about. tabs_unlock gives it back to both of you. \
 Read a page with read_page or find (they give elements refs like ref_12), get_page_text for articles, and computer to click, type, press keys, scroll and take screenshots. \
 Coordinates are the page's CSS pixels, the frame every screenshot reports. Prefer refs over coordinates when you have them.";
 
@@ -50,10 +51,8 @@ struct TabInfo {
     title: String,
     /// Shown in Lary.
     shown: bool,
-    /// Reserved for this agent.
-    mine: bool,
-    /// The user unlocked it (theirs to use for now).
-    unlocked: bool,
+    /// Locked for the agent: while it runs, the user can't use it.
+    locked: bool,
 }
 
 #[derive(Clone)]
@@ -343,55 +342,45 @@ impl Browser {
                 url: t["url"].as_str().unwrap_or("").to_string(),
                 title: t["title"].as_str().unwrap_or("").to_string(),
                 shown: t["active"].as_bool().unwrap_or(false),
-                mine: t["agent"].as_bool().unwrap_or(false),
-                unlocked: t["unlocked"].as_bool().unwrap_or(false),
+                locked: t["locked"].as_bool().unwrap_or(false),
             })
             .collect();
         self.known.extend(tabs.iter().map(|t| t.id));
         Ok(tabs)
     }
 
-    /// The tab to act in: `id` if it's the agent's; without one, the agent's
-    /// current tab, another of its own, or a new one. The user's tabs are
-    /// theirs until the agent reserves one.
+    /// The tab to act in: `id`; without one, the tab the agent last worked
+    /// in, the one shown, another, or a new one.
     fn own_tab(&mut self, id: Option<u64>) -> Result<u64, String> {
         let list = self.tabs()?;
         if let Some(id) = id {
-            return match list.iter().find(|t| t.id == id) {
-                Some(t) if t.mine => {
-                    self.current = Some(id);
-                    Ok(id)
-                }
-                Some(t) => Err(format!(
-                    "Tab {id} is the user's{}: reserve it first with tabs_reserve (they watch it while you work), or open one of your own with tabs_create.",
-                    if t.shown { ", open in front of them" } else { "" }
-                )),
-                None => {
-                    self.known.remove(&id);
-                    let listing = control::request(json!({"cmd": "tabs"})).unwrap_or(Value::Null);
-                    Err(format!("{} tabs_context lists the open ones.", Self::why_gone(id, &listing)))
-                }
-            };
+            if list.iter().any(|t| t.id == id) {
+                self.current = Some(id);
+                return Ok(id);
+            }
+            self.known.remove(&id);
+            let listing = control::request(json!({"cmd": "tabs"})).unwrap_or(Value::Null);
+            return Err(format!("{} tabs_context lists the open ones.", Self::why_gone(id, &listing)));
         }
-        if let Some(c) = self.current.filter(|c| list.iter().any(|t| t.id == *c && t.mine)) {
-            return Ok(c);
-        }
-        if let Some(t) = list.iter().find(|t| t.mine && t.shown).or_else(|| list.iter().find(|t| t.mine)) {
-            self.current = Some(t.id);
-            return Ok(t.id);
+        if let Some(id) = Self::pick(self.current, &list) {
+            self.current = Some(id);
+            return Ok(id);
         }
         let id = self.new_tab("about:blank")?;
-        self.notes.push(format!("Opened tab {id} for you to work in (yours; the user's tabs are left alone)."));
+        self.notes.push(format!("Opened tab {id} to work in."));
         self.current = Some(id);
         Ok(id)
     }
 
-    /// The agent's tab to read without a tabId, if it has one.
-    fn mine_now(&mut self) -> Option<u64> {
+    /// The tab to read without a tabId, if there's one.
+    fn tab_now(&mut self) -> Option<u64> {
         let list = self.tabs().ok()?;
-        self.current
-            .filter(|c| list.iter().any(|t| t.id == *c && t.mine))
-            .or_else(|| list.iter().find(|t| t.mine && t.shown).or_else(|| list.iter().find(|t| t.mine)).map(|t| t.id))
+        Self::pick(self.current, &list)
+    }
+
+    /// Of `list`: the tab last worked in, the one shown, or the first.
+    fn pick(current: Option<u64>, list: &[TabInfo]) -> Option<u64> {
+        current.filter(|c| list.iter().any(|t| t.id == *c)).or_else(|| list.iter().find(|t| t.shown).or(list.first()).map(|t| t.id))
     }
 
     /// Why tab `id` isn't there, if Lary knows.
@@ -636,8 +625,8 @@ fn coord(a: &Value, key: &str) -> Option<(f64, f64)> {
     Some((c.first()?.as_f64()?, c.get(1)?.as_f64()?))
 }
 
-/// Whether tool `name` changes the page (it then needs a tab of the
-/// agent's own); reading and looking work in any tab.
+/// Whether tool `name` changes the page: without a tabId it then acts in a
+/// tab even if it has to open one; reading and looking don't open one.
 fn acts(name: &str, a: &Value) -> bool {
     match name {
         "navigate" | "form_input" | "javascript_tool" | "resize_window" | "file_upload" | "upload_image" => true,
@@ -650,9 +639,9 @@ fn run(b: &mut Browser, name: &str, a: &Value) -> Result<Value, String> {
     let s = |k: &str| a[k].as_str().map(str::trim).filter(|v| !v.is_empty());
     let given = a["tabId"].as_u64();
     let tab_id = match name {
-        "tabs_context" | "tabs_create" | "tabs_close" | "tabs_reserve" | "tabs_release" | "gif_creator" => given,
-        _ if acts(name, a) => Some(b.own_tab(given)?),
-        _ => given.or_else(|| b.mine_now()),
+        "tabs_context" | "tabs_create" | "tabs_close" | "gif_creator" => given,
+        _ if acts(name, a) || matches!(name, "tabs_lock" | "tabs_unlock") => Some(b.own_tab(given)?),
+        _ => given.or_else(|| b.tab_now()),
     };
     let out = match name {
         "tabs_context" => {
@@ -664,18 +653,19 @@ fn run(b: &mut Browser, name: &str, a: &Value) -> Result<Value, String> {
             let lines: Vec<String> = tabs
                 .iter()
                 .map(|t| {
-                    let mut tags = vec![if t.mine { "yours" } else { "the user's" }];
+                    let mut tags = Vec::new();
                     if t.shown {
                         tags.push("shown");
                     }
-                    if t.unlocked {
-                        tags.push("unlocked: the user is using it");
+                    if t.locked {
+                        tags.push("locked: the user watches it while you run");
                     }
-                    format!("tabId {} ({}): {} — {}", t.id, tags.join(", "), if t.title.is_empty() { "(untitled)" } else { &t.title }, t.url)
+                    let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
+                    format!("tabId {}{tags}: {} — {}", t.id, if t.title.is_empty() { "(untitled)" } else { &t.title }, t.url)
                 })
                 .collect();
             text(format!(
-                "Tabs in this chat's browser. Yours are reserved for you: tools without a tabId act in yours (one is opened if you have none), and the user watches them while you work. Reading any tab works; acting in one of the user's needs tabs_reserve first.\n{}",
+                "Tabs in this chat's browser, which you and the user share. Tools without a tabId act in the one you last worked in (or the one shown). A locked tab takes no input from the user while you run (tabs_lock, tabs_unlock).\n{}",
                 lines.join("\n")
             ))
         }
@@ -685,7 +675,7 @@ fn run(b: &mut Browser, name: &str, a: &Value) -> Result<Value, String> {
             b.current = Some(id);
             let t = b.tab(Some(id))?;
             t.settle(Duration::from_secs(15));
-            text(format!("Opened tab {id} (yours).\n{}", t.state()))
+            text(format!("Opened tab {id}.\n{}", t.state()))
         }
         "tabs_close" => {
             let id = tab_id.ok_or("give the tabId")?;
@@ -696,20 +686,16 @@ fn run(b: &mut Browser, name: &str, a: &Value) -> Result<Value, String> {
             }
             text(format!("Closed tab {id}."))
         }
-        "tabs_reserve" => {
+        "tabs_lock" => {
             let id = tab_id.ok_or("give the tabId")?;
-            control::request(json!({"cmd": "reserve", "id": id}))?;
-            b.current = Some(id);
+            control::request(json!({"cmd": "lock", "id": id}))?;
             b.known.insert(id);
-            text(format!("Tab {id} is yours now: tools without a tabId act there, and the user watches it while you work (they can unlock it to use it themselves; you're told when they do)."))
+            text(format!("Tab {id} is locked: while you run, the user's mouse and keys don't reach it (they watch, and can unlock it to use it too; you're told when they do). tabs_unlock opens it to them again."))
         }
-        "tabs_release" => {
+        "tabs_unlock" => {
             let id = tab_id.ok_or("give the tabId")?;
-            control::request(json!({"cmd": "release", "id": id}))?;
-            if b.current == Some(id) {
-                b.current = None;
-            }
-            text(format!("Tab {id} is the user's again."))
+            control::request(json!({"cmd": "unlock", "id": id}))?;
+            text(format!("Tab {id} is unlocked: the user can use it too."))
         }
         "navigate" => {
             let url = s("url").ok_or("give a url (or back / forward)")?.to_string();
@@ -1451,7 +1437,7 @@ const PAGE_TEXT_JS: &str = r#"(() => {
 })()"#;
 
 fn tools() -> Value {
-    let tab = json!({"type": "number", "description": "The tab (from tabs_context or tabs_create). Leave it out for your own tab (opened if you have none)."});
+    let tab = json!({"type": "number", "description": "The tab (from tabs_context or tabs_create). Leave it out for the tab you last worked in (or the one shown; one is opened if there's none)."});
     let obj = |mut props: Value, required: &[&str]| {
         props["tabId"] = tab.clone();
         json!({"type": "object", "properties": props, "required": required})
@@ -1459,10 +1445,10 @@ fn tools() -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": true});
     let act = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": true});
     json!([
-        {"name": "tabs_context", "description": "List the tabs in this chat's browser in Lary: yours (reserved for you) and the user's. Call it first to get tab ids.", "inputSchema": {"type": "object", "properties": {"createIfEmpty": {"type": "boolean"}}}, "annotations": ro},
-        {"name": "tabs_create", "description": "Open a new tab of your own (optionally at a URL) and return its id. The user watches your tabs while you work and can unlock one to use it; you're told when they do.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}, "annotations": act},
-        {"name": "tabs_reserve", "description": "Make one of the user's tabs yours, to act in it (navigate, click, type). Reading a tab needs no reservation.", "inputSchema": obj(json!({}), &["tabId"]), "annotations": act},
-        {"name": "tabs_release", "description": "Give a tab of yours back to the user.", "inputSchema": obj(json!({}), &["tabId"]), "annotations": act},
+        {"name": "tabs_context", "description": "List the tabs in this chat's browser in Lary, which you and the user share, and which are locked. Call it first to get tab ids.", "inputSchema": {"type": "object", "properties": {"createIfEmpty": {"type": "boolean"}}}, "annotations": ro},
+        {"name": "tabs_create", "description": "Open a new tab (optionally at a URL), show it, and return its id.", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}, "annotations": act},
+        {"name": "tabs_lock", "description": "Lock a tab for your work: while you run, the user's mouse and keys don't reach it, so they watch rather than get in your way. They can unlock it to use it too; you're told when they do.", "inputSchema": obj(json!({}), &[]), "annotations": act},
+        {"name": "tabs_unlock", "description": "Unlock a tab you locked, so the user can use it too.", "inputSchema": obj(json!({}), &[]), "annotations": act},
         {"name": "tabs_close", "description": "Close a tab.", "inputSchema": obj(json!({}), &["tabId"]), "annotations": act},
         {"name": "navigate", "description": "Go to a URL (or a host, or words to search for) in a tab, or \"back\" / \"forward\" in its history.", "inputSchema": obj(json!({"url": {"type": "string"}}), &["url"]), "annotations": act},
         {"name": "computer", "description": "Use the mouse and keyboard in a tab, and take screenshots. Coordinates are the page's CSS pixels (the frame screenshots report). Click buttons and links in their centre. Actions: left_click, right_click, double_click, triple_click (coordinate or ref), hover, left_click_drag (start_coordinate → coordinate), type (text into the focused element), key (space-separated keys or chords like \"ctrl+a Backspace\"; repeat), scroll (coordinate, scroll_direction, scroll_amount), scroll_to (ref), wait (duration ≤ 10 s), screenshot (scale ≤ 1 for a smaller image), zoom (region [x0, y0, x1, y1] magnified).",
@@ -1521,7 +1507,7 @@ mod tests {
     fn every_tool_has_a_schema() {
         let t = tools();
         let names: Vec<&str> = t.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        for n in ["tabs_context", "tabs_create", "navigate", "computer", "read_page", "find", "form_input", "get_page_text", "javascript_tool", "read_console_messages", "read_network_requests", "resize_window", "file_upload", "upload_image", "gif_creator"] {
+        for n in ["tabs_context", "tabs_create", "tabs_lock", "tabs_unlock", "navigate", "computer", "read_page", "find", "form_input", "get_page_text", "javascript_tool", "read_console_messages", "read_network_requests", "resize_window", "file_upload", "upload_image", "gif_creator"] {
             assert!(names.contains(&n), "{n}");
         }
         // The page-side scripts share the role helpers.

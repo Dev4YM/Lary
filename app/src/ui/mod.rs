@@ -436,20 +436,30 @@ pub fn Root() -> Element {
             }
             if (!window.__laryBrowserArea) {
               window.__laryBrowserArea = true;
-              const OVER = '.menu, .ctx-menu, #g-menu, .modal, .palette, .lightbox, .overlay, .menu-backdrop + .menu';
+              // Dialogs over the whole window take the page's picture; the
+              // rest (menus, dropdowns, tooltips, the model card and rail, the
+              // unlock button) cut the page away where they are, so they
+              // show at once and the page stays live around them.
+              const COVER = '.modal, .palette, .lightbox, .overlay';
+              const OVER = '.menu, .ctx-menu, #g-menu, .mp-card, .mp-rail, .mc-acct-pop, .l-tip.on, .lb-unlock';
               let last = '';
               const tick = () => {
                 const a = document.getElementById('lb-area');
                 let msg = { t: 'browser-area', none: true };
                 if (a && a.isConnected && a.getClientRects().length) {
                   const r = a.getBoundingClientRect();
-                  let covered = false;
-                  for (const o of document.querySelectorAll(OVER)) {
-                    const q = o.getBoundingClientRect();
-                    if (q.width && q.height && q.right > r.left && q.left < r.right && q.bottom > r.top && q.top < r.bottom && getComputedStyle(o).visibility !== 'hidden') { covered = true; break; }
-                  }
                   const d = window.devicePixelRatio || 1;
-                  msg = { t: 'browser-area', x: Math.round(r.left * d), y: Math.round(r.top * d), w: Math.round(r.width * d), h: Math.round(r.height * d), covered };
+                  const over = (q) => q.width && q.height && q.right > r.left && q.left < r.right && q.bottom > r.top && q.top < r.bottom;
+                  const seen = (o) => { const s = getComputedStyle(o); return s.visibility !== 'hidden' && s.display !== 'none' && parseFloat(s.opacity) > 0.02; };
+                  let covered = false;
+                  for (const o of document.querySelectorAll(COVER)) { if (over(o.getBoundingClientRect()) && seen(o)) { covered = true; break; } }
+                  const holes = [];
+                  if (!covered) for (const o of document.querySelectorAll(OVER)) {
+                    const q = o.getBoundingClientRect();
+                    if (!over(q) || !seen(o)) continue;
+                    holes.push({ x: Math.floor(q.left * d), y: Math.floor(q.top * d), w: Math.ceil(q.width * d), h: Math.ceil(q.height * d), r: Math.round((parseFloat(getComputedStyle(o).borderTopLeftRadius) || 0) * d), u: o.classList.contains('lb-unlock') });
+                  }
+                  msg = { t: 'browser-area', x: Math.round(r.left * d), y: Math.round(r.top * d), w: Math.round(r.width * d), h: Math.round(r.height * d), covered, holes };
                 }
                 const k = JSON.stringify(msg);
                 if (k !== last) { last = k; dioxus.send(msg); }
@@ -1324,7 +1334,20 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
                 w: v["w"].as_f64().unwrap_or(0.0),
                 h: v["h"].as_f64().unwrap_or(0.0),
             });
-            crate::browser_host::set_area(area, v["covered"].as_bool().unwrap_or(false));
+            let holes = v["holes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|o| crate::browser_host::Hole {
+                    x: o["x"].as_f64().unwrap_or(0.0),
+                    y: o["y"].as_f64().unwrap_or(0.0),
+                    w: o["w"].as_f64().unwrap_or(0.0),
+                    h: o["h"].as_f64().unwrap_or(0.0),
+                    r: o["r"].as_f64().unwrap_or(0.0),
+                    unlock: o["u"].as_bool().unwrap_or(false),
+                })
+                .collect();
+            crate::browser_host::set_area(area, v["covered"].as_bool().unwrap_or(false), holes);
         }
         Some("drag") => app.drag.set(v["id"].as_str().map(|s| s.to_string())),
         // Projects dragged into a new order; ones not shown keep their place

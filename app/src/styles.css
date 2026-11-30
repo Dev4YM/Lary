@@ -1145,10 +1145,12 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .mp-card.capped { overflow-y: auto; }
 .mp-card.capped > * { flex-shrink: 0; }
 .mp-wrap { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.mp-card.left { right: calc(100% + 8px); visibility: visible; }
-.mp-card.right { left: calc(100% + 8px); visibility: visible; }
-.mp-card.above { top: auto; bottom: calc(100% + 8px); right: 0; visibility: visible; }
-.mp-card.below { top: calc(100% + 8px); right: 0; visibility: visible; }
+/* Placed, it shows with the picker (it inherits the menu's own hidden until
+   placed, and its fade): never on its own a frame early. */
+.mp-card.left { right: calc(100% + 8px); visibility: inherit; }
+.mp-card.right { left: calc(100% + 8px); visibility: inherit; }
+.mp-card.above { top: auto; bottom: calc(100% + 8px); right: 0; visibility: inherit; }
+.mp-card.below { top: calc(100% + 8px); right: 0; visibility: inherit; }
 /* The gap to the picker is the card's too, along the picker's whole height:
    leaving the list toward the card (from any row) keeps the model. */
 .mp-card::after { content: ""; position: absolute; }
@@ -1160,8 +1162,8 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
    thinning out (a dither mask the picker's script draws once). */
 .mc-dither { position: absolute; top: 0; right: 0; width: 200px; height: 80px; border-top-right-radius: inherit; pointer-events: none;
   background: color-mix(in srgb, var(--accent) 20%, transparent);
-  -webkit-mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / 200px 84px no-repeat;
-  mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / 200px 84px no-repeat; }
+  -webkit-mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / var(--mc-corner-size, 200px 80px) no-repeat;
+  mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / var(--mc-corner-size, 200px 80px) no-repeat; }
 .mp-card > :not(.mc-dither) { position: relative; }
 .mc-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 8px; }
 .mc-head .lg { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; flex-shrink: 0; color: var(--fg-2); }
@@ -1219,9 +1221,8 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
   border-radius: 0 calc(5px + var(--g)) calc(5px + var(--g)) 0; overflow: hidden;
   background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 42%, var(--chip)), color-mix(in srgb, var(--accent) 62%, var(--chip)));
   transition: width 780ms var(--spring); }
-.mc-slider .fill::before { content: ""; position: absolute; inset: 0; background: var(--accent);
-  -webkit-mask: var(--mc-ramp, linear-gradient(transparent, transparent)) 0 0 / 276px 36px no-repeat;
-  mask: var(--mc-ramp, linear-gradient(transparent, transparent)) 0 0 / 276px 36px no-repeat; }
+/* Its dots: a canvas the grain script draws in whole screen pixels. */
+.mc-slider .mc-dots { position: absolute; left: 0; top: 0; pointer-events: none; }
 /* The band: a lighter ring around the knob, as wide on every side. */
 .mc-slider .fill::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: calc(var(--k) + 2 * var(--g)); border-radius: calc(5px + var(--g)); background: var(--band); }
 .mc-slider .ticks { position: absolute; inset: 0; pointer-events: none; }
@@ -1229,13 +1230,6 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
   background: color-mix(in srgb, var(--fg-3) 40%, transparent); }
 .mc-slider .knob { position: absolute; top: var(--g); bottom: var(--g); width: var(--k); left: calc((100% - var(--k) - 2 * var(--g)) * var(--p) + var(--g)); border-radius: 5px; background: var(--accent);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: left 780ms var(--spring); pointer-events: none; }
-/* A picked level stirs the bar: its own dots along the knob's way shift a
-   cell at random and slide back (frames the picker's script draws for the
-   pick, played once; the last is the still pattern). */
-.mc-slider.stirring .fill::before { -webkit-mask-image: var(--mc-stir); mask-image: var(--mc-stir);
-  -webkit-mask-size: 276px calc(36px * 8); mask-size: 276px calc(36px * 8); animation: mc-stir 620ms steps(8, jump-none) forwards; }
-/* 8 frames of 32 px, each with 4 px of blank under it. */
-@keyframes mc-stir { to { -webkit-mask-position: 0 calc(-36px * 7); mask-position: 0 calc(-36px * 7); } }
 .mc-slider .stops { position: absolute; inset: 0; display: flex; }
 .mc-slider .stop { flex: 1; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .mc-seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--chip); }

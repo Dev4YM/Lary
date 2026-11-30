@@ -45,6 +45,10 @@ pub use overlays::{ContextMenu, GlobalMenu, ModalHost, Palette, TabMenu, Toasts}
 pub fn Root() -> Element {
     let app = use_context_provider(App::new);
     use_hook(crate::platform::set_class_icon);
+    // Lary's grain is ready before anything shows it (the model card's).
+    use_hook(|| {
+        document::eval(composer::GRAIN_JS);
+    });
 
     crate::notify::track_window();
     crate::notify::use_tray(move || app.new_agent());

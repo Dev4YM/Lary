@@ -1813,6 +1813,7 @@ fn ModelPicker(
                 let a = if *k == in_chat { acct.clone() } else { None };
                 app.refresh_models_for(k, a.as_deref());
             }
+            document::eval(GRAIN_JS);
             document::eval(PICKER_JS);
         }));
     }
@@ -2025,80 +2026,139 @@ fn ModelPicker(
     }
 }
 
-/// The picker's script: while the list scrolls, the rail of harnesses shows
-/// with the one in view lit (a click on an icon glides the list there); the
-/// card sits beside the picker where there's room (right, left, else above
-/// or below); and the dither masks of Lary's grain are drawn once.
+/// Lary's grain: ordered (Bayer) dither drawn at the screen's own pixels and
+/// shown at exactly that size, so every dot is whole and in line; the ink is
+/// CSS's, so it follows the theme. Run once at start (and again by the
+/// picker, harmlessly), so nothing of it arrives late:
+///
+/// - the model card's corner: a mask, densest at the top right and thinning
+///   out, drawn again for a screen of another scale;
+/// - the reasoning bar's dots, drawn by the bar on a canvas: along the
+///   fill, none for its first stretch, then denser up to the knob (a lower
+///   level lighter), on a grid that moves with the knob, snapped to whole
+///   screen pixels, the sparsest dots lined up in rows. A new level stirs
+///   the dots along the knob's way (a few shift a cell and slide back, fewer
+///   each step); still, nothing is drawn again.
+pub(crate) const GRAIN_JS: &str = r#"
+if (!window.__laryGrain) {
+  // Dots sit on a grid with a cell of gap all round (every other cell, in
+  // rows counted from the middle one), so they're always single dots at the
+  // same heights, never dashes or zig-zags. How dense the grain is decides
+  // which grid points are inked, in this order in each 4 × 4 block of the
+  // grid: a sparse grid on the same rows, then those rows fill, then the
+  // rows between.
+  const order = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15];
+  const m4 = (n) => ((n % 4) + 4) % 4;
+  const on = (d, c, k) => d > (order[m4(k) * 4 + m4(c)] + 0.5) / 16;
+  const cell = (dpr) => Math.max(2, Math.round(2 * dpr));
+  window.__laryGrain = () => {
+    const dpr = window.devicePixelRatio || 1, root = document.documentElement;
+    if (root.__grain === dpr) return;
+    root.__grain = dpr;
+    const s = cell(dpr), cols = Math.floor(200 * dpr / s), rows = Math.floor(80 * dpr / s);
+    const c = document.createElement('canvas'); c.width = cols * s; c.height = rows * s;
+    const g = c.getContext('2d'); g.fillStyle = '#000';
+    // From the top right corner: its grid starts there.
+    for (let k = 0; 2 * k < rows; k++) for (let n = 0; 2 * n < cols; n++) {
+      const i = cols - 1 - 2 * n, j = 2 * k;
+      const x = (i + 0.5) / cols, y = (j + 0.5) / rows;
+      if (on(Math.pow(Math.max(0, 1 - Math.hypot(1 - x, y * 1.7)), 1.5) * 1.1, n, k)) g.fillRect(i * s, j * s, s, s);
+    }
+    root.style.setProperty('--mc-corner', 'url(' + c.toDataURL() + ')');
+    root.style.setProperty('--mc-corner-size', (c.width / dpr) + 'px ' + (c.height / dpr) + 'px');
+  };
+  // A dot's random pick for one step of the stir: the same all through the
+  // step, so a stirred dot holds still between steps.
+  const rnd = (a, b, c) => {
+    let h = Math.imul(a + 1, 374761393) ^ Math.imul(b + 7, 668265263) ^ Math.imul(c + 13, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  // The stir a new level gives the bar: this long from the pick, in steps
+  // of this long, fewer dots each step.
+  const STIR = 700, STEP = 80;
+  // One bar: its grid hangs from the knob, so the dots travel with it.
+  // Along the fill: clear for its first stretch, then denser up to the
+  // knob, where a higher level is a full grid and a lower one lighter.
+  // While the knob moves to a new level, a few dots along its way shift a
+  // cell and slide back, fewer each step, then the bar is still. Drawn only
+  // when something changed.
+  const draw = (sl, now) => {
+    const cv = sl.querySelector('canvas.mc-dots'), knob = sl.querySelector('.knob'); if (!cv || !knob) return;
+    const dpr = window.devicePixelRatio || 1, r = sl.getBoundingClientRect();
+    if (!r.width) return;
+    const W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
+    const kx = Math.round((knob.getBoundingClientRect().left - r.left) * dpr);
+    const ink = getComputedStyle(sl).getPropertyValue('--accent').trim();
+    const still = document.querySelector('.app.no-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const st = sl.__dots || (sl.__dots = {});
+    if (st.kx != null && kx !== st.kx && !still && (st.at == null || now - st.moved > 160)) { st.from = st.kx; st.at = now; }
+    if (st.kx != null && kx !== st.kx) st.moved = now;
+    const t = st.at == null ? Infinity : now - st.at;
+    const f = t < STIR ? Math.pow(1 - t / STIR, 1.2) : 0;
+    const step = f > 0 ? Math.floor(t / STEP) : -1;
+    if (f === 0) st.at = null;
+    if (st.kx === kx && st.W === W && st.H === H && st.ink === ink && st.step === step) return;
+    Object.assign(st, { kx, W, H, ink, step });
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = (W / dpr) + 'px'; cv.style.height = (H / dpr) + 'px'; }
+    const g = cv.getContext('2d'); g.clearRect(0, 0, W, H); g.fillStyle = ink;
+    // Whole cells; the grid's rows from the middle one, a clear row kept
+    // above and below; its columns from the band around the knob.
+    const s = cell(dpr), rows = Math.floor(H / s), oy = Math.floor((H - rows * s) / 2), mid = Math.floor(rows / 2);
+    const end = kx - Math.round(2 * dpr);
+    const level = Math.max(0, Math.min(1, (kx - 2 * dpr) / Math.max(1, W - 18 * dpr)));
+    const peak = 0.55 + 0.45 * level;
+    const a = Math.min(st.from ?? kx, kx), b = Math.max(st.from ?? kx, kx);
+    const ks = [];
+    for (let k = -Math.floor(mid / 2); k <= Math.floor(mid / 2); k++) { const j = mid + 2 * k; if (j >= 1 && j <= rows - 2) ks.push([k, j]); }
+    for (let n = 0; end - (2 * n + 2) * s >= 0; n++) {
+      const x = end - (2 * n + 2) * s, u = 1 - ((2 * n + 1.5) * s) / Math.max(1, end);
+      const d = peak * Math.pow(Math.max(0, (u - 0.08) / 0.92), 1.1);
+      if (d <= 0) break;
+      // How near the knob's way, in cells: the stir is there.
+      const off = x < a ? (a - x) / s : x > b ? (x - b) / s : 0;
+      const p = f > 0 ? 0.45 * f * Math.exp(-off / 6) : 0;
+      for (const [k, j] of ks) {
+        if (!on(d, n, k)) continue;
+        let xx = x, jj = j;
+        if (p > 0 && rnd(n, k + 64, step) < p) {
+          xx = Math.max(0, Math.min(end - s, x + (Math.floor(rnd(k + 64, n, step + 101) * 3) - 1) * s));
+          // (Never into the clear row above or below.)
+          jj = Math.min(rows - 2, Math.max(1, j + Math.floor(rnd(n + 31, k + 64, step + 211) * 3) - 1));
+        }
+        g.fillRect(xx, oy + jj * s, s, s);
+      }
+    }
+  };
+  // While a bar is on screen (the picker open), each frame looks whether it
+  // moved; with none left, it stops. One loop at a time.
+  window.__laryDots = () => {
+    const now = performance.now();
+    for (const sl of document.querySelectorAll('.mc-slider')) draw(sl, now);
+    if (window.__dotsOn) return;
+    window.__dotsOn = true;
+    const tick = (now) => {
+      const bars = document.querySelectorAll('.mc-slider');
+      if (!bars.length) { window.__dotsOn = false; return; }
+      for (const sl of bars) draw(sl, now);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  addEventListener('resize', () => window.__laryGrain());
+}
+window.__laryGrain();
+"#;
+
+/// The picker's script: each time it opens, the model in use is brought
+/// into view; the rail of harnesses follows the list as it scrolls, with the
+/// one in view lit (a click on an icon glides the list there); the card
+/// sits beside the picker where there's room (right, left, else above or
+/// below); and the reasoning bar's dots are drawn (see [`GRAIN_JS`]).
 const PICKER_JS: &str = r#"
 requestAnimationFrame(() => requestAnimationFrame(() => {
   const p = document.querySelector('.menu.model-picker'); if (!p) return;
   const list = p.querySelector('.mp-list'), rail = p.querySelector('.mp-rail');
-  // Lary's grain: ordered (Bayer) dither masks drawn once at the screen's
-  // own pixels: the reasoning bar's (no dots for its first stretch, then
-  // more and more along it) and the card's corner (densest at the top right,
-  // thinning out). The ink itself is CSS's, so it follows the theme. And the
-  // stir a picked level gives the bar (`__laryStir`, below).
-  const root = document.documentElement;
-  if (!root.style.getPropertyValue('--mc-ramp')) {
-    const dpr = window.devicePixelRatio || 1, s = Math.max(1, Math.round(2 * dpr));
-    const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-    // Each frame is followed by a blank strip (CSS steps by `h + 4` px), so
-    // rounding at a fractional screen scale never shows a sliver of the
-    // next frame at the edge. `dot(x, y, frame)` says whether a cell is ink
-    // (x and y from 0 to 1 across the frame).
-    const strip = (w, h, frames, dot) => {
-      const fw = Math.round(w * dpr), fh = Math.round(h * dpr), stride = Math.round((h + 4) * dpr);
-      const c = document.createElement('canvas'); c.width = fw; c.height = stride * frames;
-      const g = c.getContext('2d'); g.fillStyle = '#000';
-      for (let f = 0; f < frames; f++) {
-        for (let y = 0, j = 0; y + s <= fh; y += s, j++) for (let x = 0, i = 0; x < fw; x += s, i++) {
-          if (dot((x + s / 2) / fw, (y + s / 2) / fh, f, i, j)) g.fillRect(x, f * stride + y, s, s);
-        }
-      }
-      return 'url(' + c.toDataURL() + ')';
-    };
-    const ordered = (density) => (x, y, _f, i, j) => density(x, y) > (bayer[(j % 4) * 4 + (i % 4)] + 0.5) / 16;
-    // The bar's: a cell clear above and below the dots, so they sit inside
-    // it evenly.
-    const ramp = (x, y) => (y < 2 / 32 || y > 30 / 32 ? 0 : Math.pow(Math.max(0, (x - 0.08) / 0.92), 1.1) * 0.7);
-    root.style.setProperty('--mc-ramp', strip(276, 32, 1, ordered(ramp)));
-    // (Thinned out before the first fact's row, so no text sits on dots.)
-    root.style.setProperty('--mc-corner', strip(200, 80, 1, ordered((x, y) => Math.pow(Math.max(0, 1 - Math.hypot(1 - x, y * 1.7)), 1.5) * 0.85)));
-    // A picked level stirs the bar: the dots along the knob's way (from the
-    // level it left to the one picked), a few of them, shift a cell at
-    // random and slide back, fewer each frame; the last frame is the still
-    // pattern itself, and nothing else of the bar moves. Drawn for the pick,
-    // played once by CSS (`.stirring`), then the bar is still again.
-    window.__laryStir = (from, to) => {
-      const sl = document.querySelector('.mp-card .mc-slider');
-      if (!sl || document.querySelector('.app.no-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      const W = 276, k = 14, gp = 2, frames = 8;
-      const at = (q) => ((W - k - 2 * gp) * q + gp + k / 2) / W;
-      const a = Math.min(at(from), at(to)), b = Math.max(at(from), at(to));
-      const fw = Math.round(W * dpr), fh = Math.round(32 * dpr), stride = Math.round(36 * dpr);
-      const cols = Math.floor(fw / s), rows = Math.floor(fh / s);
-      const c = document.createElement('canvas'); c.width = fw; c.height = stride * frames;
-      const g = c.getContext('2d'); g.fillStyle = '#000';
-      for (let f = 0; f < frames; f++) {
-        const fade = f === frames - 1 ? 0 : Math.pow(1 - f / (frames - 1), 1.2);
-        for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-          const x = (i * s + s / 2) / fw;
-          if (!(ramp(x, (j * s + s / 2) / fh) > (bayer[(j % 4) * 4 + (i % 4)] + 0.5) / 16)) continue;
-          // How near the knob's way, in cells.
-          const off = x < a ? (a - x) * fw / s : x > b ? (x - b) * fw / s : 0;
-          let di = 0, dj = 0;
-          if (Math.random() < 0.45 * fade * Math.exp(-off / 5)) { di = Math.floor(Math.random() * 3) - 1; dj = Math.floor(Math.random() * 3) - 1; }
-          // (Never into the clear row above or below the dots.)
-          const ii = Math.min(cols - 1, Math.max(0, i + di));
-          const jj = ramp(0.99, ((j + dj) * s + s / 2) / fh) > 0 ? j + dj : j;
-          g.fillRect(ii * s, f * stride + jj * s, s, s);
-        }
-      }
-      sl.style.setProperty('--mc-stir', 'url(' + c.toDataURL() + ')');
-      sl.classList.remove('stirring'); void sl.offsetWidth; sl.classList.add('stirring');
-      clearTimeout(sl.__stirT); sl.__stirT = setTimeout(() => sl.classList.remove('stirring'), 700);
-    };
-  }
   // The card never covers the picker: on its right where it fits across,
   // else its left, moved up into the window if it would run past the
   // bottom; else above or below it, whichever has more room, moved in
@@ -2134,6 +2194,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     for (const [k, v] of [['--mc-dx', Math.round(dx) + 'px'], ['--mc-dy', Math.round(dy) + 'px'], ['--mc-max', max > 0 ? Math.floor(max) + 'px' : 'none']]) if (card.style.getPropertyValue(k) !== v) card.style.setProperty(k, v);
   };
   place();
+  window.__laryDots && window.__laryDots();
   if (!p.__place) {
     p.__place = true;
     const later = () => requestAnimationFrame(place);
@@ -2530,7 +2591,9 @@ fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHan
                     span { key: "{i}", class: "tick", style: "--t: {at(i):.4};" }
                 }
             }
-            div { class: "fill" }
+            // Its dots: drawn by the grain script, on a grid that moves
+            // with the knob.
+            div { class: "fill", canvas { class: "mc-dots" } }
             div { class: "knob" }
             div { class: "stops",
                 for (i, e) in efforts.iter().cloned().enumerate() {
@@ -2541,14 +2604,7 @@ fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHan
                             Some(n) => format!("{} · {n}", lary_agents::models::effort_label(&e)),
                             None => lary_agents::models::effort_label(&e).to_string(),
                         };
-                        // A level other than the one shown: picked, and the
-                        // dots along the knob's way stir (the picker's script).
-                        let pick = move |e: String| {
-                            if i != idx {
-                                document::eval(&format!("window.__laryStir && window.__laryStir({:.4}, {:.4})", at(idx), at(i)));
-                            }
-                            onpick.call(e);
-                        };
+                        let pick = move |e: String| onpick.call(e);
                         rsx! {
                             button { key: "{e}", class: if i == idx { "stop on" } else { "stop" }, title: "{tip}",
                                 onmousedown: move |_| pick(e2.clone()),

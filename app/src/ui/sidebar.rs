@@ -106,8 +106,11 @@ fn build_projects(list: &[SessionSummary], workspaces: &[lary_core::Workspace], 
         pinned: home_project.pinned,
     };
     for s in list.iter() {
+        // A pinned chat shows under Pinned only: it stays its project's,
+        // but isn't listed there twice.
         if s.pinned {
             pinned.push(s.clone());
+            continue;
         }
         let key = repo_key(s);
         if key == HOME_KEY {
@@ -238,8 +241,8 @@ pub fn Sidebar(#[props(default)] parked: bool) -> Element {
         }
     }
     let (pinned, repos) = if group == SidebarGroup::Agent {
-        let pinned: Vec<SessionSummary> = rest.iter().filter(|s| s.pinned).cloned().collect();
-        (pinned, build_agent_groups(&rest, sort))
+        let (pinned, others): (Vec<SessionSummary>, Vec<SessionSummary>) = rest.iter().cloned().partition(|s| s.pinned);
+        (pinned, build_agent_groups(&others, sort))
     } else {
         build_projects(&rest, if query.is_empty() { &workspaces } else { &[] }, &app.config.read().home_project(), sort, &order)
     };

@@ -153,7 +153,7 @@ fn apply(mut app: App, sessions: Vec<Session>, grew: &[String]) {
         }
         let grew = grew.contains(&id);
         let fresh = grew && s.messages.last().map(|m| chrono::Utc::now() - m.created_at < chrono::Duration::from_std(LIVE_FOR * 4).unwrap_or_default()).unwrap_or(false);
-        let visible = app.current_id().as_deref() == Some(id.as_str()) || app.split.peek().as_deref() == Some(id.as_str());
+        let visible = app.current_id().as_deref() == Some(id.as_str()) || app.panes.peek().as_ref().is_some_and(|p| p.has(&id));
         if grew && !visible && !s.unread {
             s.unread = true;
             crate::state::save_async(s.clone());

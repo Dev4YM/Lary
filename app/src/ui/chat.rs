@@ -15,7 +15,7 @@ use super::right::RightPane;
 use super::transcript::Transcript;
 use super::{open_tool, AgentGlyph, Dropdown, DragRegion, MenuItem, SidebarToggle};
 use crate::icons::{Icon, I};
-use crate::state::{use_app, use_ui, ChatTab, Modal, RightTab, TabCtx, View};
+use crate::state::{use_app, use_ui, ChatTab, Modal, Panes, RightTab, TabCtx, View};
 
 /// Changes whenever the agent may have changed files: a file edit or a shell
 /// command finished. Git status is re-read on this, never per token.
@@ -75,35 +75,36 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
     let right_open = use_ui(|u| u.right_open)();
     let (merged_on, on_chat) = use_ui(|u| (u.merged, u.on_chat))();
     let loaded = app.open.read().contains_key(&id);
-    let split = app.split.read().clone().filter(|s| *s != id && app.open.read().contains_key(s));
+    // The chat area split into widgets, this chat's among them.
+    let panes = app.panes.read().clone().filter(|p| p.count() > 1 && p.has(&id));
     let mut dragging = use_signal(|| false);
     let mut last_press = use_signal(|| None::<std::time::Instant>);
     if !loaded {
         return rsx! { div { class: "empty-state", "Loading…" } };
     }
+    if let Some(tree) = panes {
+        return rsx! { PanesView { tree, active: id.clone(), sub } };
+    }
     // With the session rail, the header runs the whole width and the rail
-    // sits under it; beside a panel or a second chat, each column keeps its
-    // own header.
-    let rail = split.is_none() && !right_open;
+    // sits under it; beside the panel, the chat's column keeps its header.
+    let rail = !right_open;
     // The chat and the side panel as one: one row of tabs, one shown.
-    let merged = merged_on && right_open && split.is_none();
+    let merged = merged_on && right_open;
     let col_class = format!(
         "chat-col primary{}{}{}{}{}",
-        if right_open && split.is_none() && !merged { " fixed" } else { "" },
+        if right_open && !merged { " fixed" } else { "" },
         if rail { " bare" } else { "" },
         if sub.is_some() { " showing-sub" } else { "" },
         if merged { " merged" } else { "" },
         if merged && !on_chat { " panel-on" } else { "" },
     );
     rsx! {
-        div { class: if split.is_none() { "agent-frame with-toggle" } else { "agent-frame" },
-        if split.is_none() {
-            PanelToggle {}
-        }
+        div { class: "agent-frame with-toggle",
+        PanelToggle {}
         if rail {
             ChatHeader { id: id.clone() }
         }
-        div { class: if split.is_some() { "agent-body split" } else { "agent-body" },
+        div { class: "agent-body",
             div {
                 class: "{col_class}",
                 "data-session": "{id}",
@@ -128,7 +129,7 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
                         }
                     }
                 }
-                if right_open && split.is_none() && !merged {
+                if right_open && !merged {
                     div {
                         class: if dragging() { "resizer dragging" } else { "resizer" },
                         title: "Drag to resize · double-click to fit the window",
@@ -145,12 +146,7 @@ pub fn AgentView(id: String, #[props(default)] sub: Option<String>) -> Element {
                     }
                 }
             }
-            if let Some(other) = split.clone() {
-                div { key: "split-{other}", class: "chat-col secondary", "data-session": "{other}",
-                    SplitHeader { id: other.clone() }
-                    ChatColumn { id: other.clone(), input_id: "composer-input-2" }
-                }
-            } else if merged {
+            if merged {
                 // In the chat's column, above.
             } else if right_open {
                 RightPane { id: id.clone() }
@@ -627,6 +623,10 @@ fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
             div { class: "menu-anchor",
                 button { class: "icon-btn", title: "More", onclick: move |_| menu.set(true), Icon { i: I::More, size: 16 } }
                 Dropdown { open: menu, up: false, right: true,
+                    // The chat area split into widgets, this chat in one.
+                    MenuItem { label: "Split right".to_string(), icon: Some(I::Columns2), onclick: move |_| { menu.set(false); app.split_pane(None, true); } }
+                    MenuItem { label: "Split down".to_string(), icon: Some(I::Rows2), onclick: move |_| { menu.set(false); app.split_pane(None, false); } }
+                    div { class: "menu-sep" }
                     MenuItem { label: "Rename".to_string(), icon: Some(I::Pencil), onclick: move |_| { menu.set(false); app.ui.write().modal = Some(Modal::Rename(id_d.clone())); } }
                     MenuItem { label: "Fork".to_string(), icon: Some(I::Fork), onclick: move |_| { menu.set(false); app.fork(&id_e, None); } }
                     MenuItem { label: "Open in Terminal".to_string(), icon: Some(I::Terminal), onclick: move |_| { menu.set(false); app.open_in_terminal(&id_f); } }
@@ -679,41 +679,214 @@ fn PanelToggle() -> Element {
     }
 }
 
-/// Header of the right-hand chat in a split.
+/// The message boxes' ids, a widget each (in the widgets' order).
+const INPUT_IDS: [&str; 4] = ["composer-input", "composer-input-2", "composer-input-3", "composer-input-4"];
+
+/// The chat area split into widgets: each a chat (the one in focus as it
+/// is, the others greyed a little, a first click focusing them) or a place
+/// to choose one, the lines between them dragged to size them; the side
+/// panel beside them all, open or not as it was, on the chat in focus.
 #[component]
-fn SplitHeader(id: String) -> Element {
+fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
+    let right_open = use_ui(|u| u.right_open)();
+    let order = tree.keys();
+    let top_right = tree.top_right();
+    rsx! {
+        div { class: "agent-frame",
+            div { class: "agent-body panes-on",
+                div { class: "panes-area",
+                    PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order }
+                }
+                if right_open {
+                    RightPane { id: active.clone() }
+                }
+            }
+        }
+    }
+}
+
+/// One part of the split: a split in two (sides and the line between), or
+/// a widget.
+#[component]
+fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_right: Option<String>, order: Vec<String>) -> Element {
+    match node {
+        Panes::Split { across, at, a, b } => rsx! {
+            div { class: if across { "pane-split across" } else { "pane-split stacked" },
+                div { class: "pane-slot", style: "flex: {at:.4} 1 0;",
+                    PaneNode { node: *a, path: format!("{path}a"), active: active.clone(), sub: sub.clone(), top_right: top_right.clone(), order: order.clone() }
+                }
+                div { class: "pane-line", "data-path": "{path}", title: "Drag to resize" }
+                div { class: "pane-slot", style: "flex: {1.0 - at:.4} 1 0;",
+                    PaneNode { node: *b, path: format!("{path}b"), active, sub, top_right, order }
+                }
+            }
+        },
+        Panes::Chat(id) => {
+            let i = order.iter().position(|k| *k == id).unwrap_or(0);
+            let on = active == id;
+            rsx! {
+                ChatWidget { key: "{id}", id: id.clone(), active: on, first: i == 0, top_right: top_right.as_deref() == Some(id.as_str()), input_id: INPUT_IDS[i.min(3)], sub: sub.filter(|_| on) }
+            }
+        }
+        Panes::Pick(n) => {
+            let key = format!("pick:{n}");
+            let i = order.iter().position(|k| *k == key).unwrap_or(0);
+            rsx! {
+                PickWidget { key: "{key}", pick: key.clone(), first: i == 0, top_right: top_right.as_deref() == Some(key.as_str()) }
+            }
+        }
+    }
+}
+
+/// A chat in a widget: its header, then the chat itself.
+#[component]
+fn ChatWidget(id: String, active: bool, first: bool, top_right: bool, input_id: &'static str, sub: Option<String>) -> Element {
+    // Not in focus: greyed a little (`dim`), a first press focusing it.
+    let cls = format!("pane chat-col{}{}", if active { " active" } else { " preview dim" }, if first { " first" } else { "" });
+    rsx! {
+        div { class: "{cls}", "data-session": "{id}", "data-pane": "{id}",
+            WidgetHeader { id: id.clone(), top_right }
+            ChatColumn { id: id.clone(), input_id }
+            if let Some(tool) = sub {
+                div { key: "{tool}", class: "sub-layer",
+                    super::tasks::SubagentTranscript { session_id: id.clone(), tool_id: tool }
+                }
+            }
+        }
+    }
+}
+
+/// What a widget's "⋯" menu does to the split: split it right or down,
+/// swap it with its neighbour, show its chat alone (a chat), close it.
+#[component]
+fn WidgetMenuItems(pane: String, chat: bool, menu: Signal<bool>) -> Element {
+    let app = use_app();
+    let mut menu = menu;
+    let full = app.panes.read().as_ref().is_some_and(|p| p.count() >= crate::state::MAX_PANES);
+    let (a, b, c, d, e) = (pane.clone(), pane.clone(), pane.clone(), pane.clone(), pane.clone());
+    rsx! {
+        MenuItem { label: "Split right".to_string(), icon: Some(I::Columns2), disabled: full, onclick: move |_| { menu.set(false); app.split_pane(Some(&a), true); } }
+        MenuItem { label: "Split down".to_string(), icon: Some(I::Rows2), disabled: full, onclick: move |_| { menu.set(false); app.split_pane(Some(&b), false); } }
+        MenuItem { label: "Swap places".to_string(), icon: Some(I::Swap), onclick: move |_| { menu.set(false); app.swap_pane(&c); } }
+        if chat {
+            MenuItem { label: "Show this chat alone".to_string(), icon: Some(I::AppWindow), onclick: move |_| {
+                menu.set(false);
+                let mut app = app;
+                app.panes.set(None);
+                app.open_session(&d);
+            } }
+        }
+        MenuItem { label: "Close widget".to_string(), icon: Some(I::X), onclick: move |_| { menu.set(false); app.close_pane(&e); } }
+    }
+}
+
+/// A widget's header: its chat's tab (right-click for the tab's menu,
+/// double-click to rename), the "⋯" menu for the widget and the chat, and on
+/// the top right widget the side panel's button.
+#[component]
+fn WidgetHeader(id: String, top_right: bool) -> Element {
     let mut app = use_app();
     let id_m = id.clone();
-    let info = use_memo(move || app.sessions.read().iter().find(|s| s.id == id_m).map(|s| (s.title.clone(), s.agent.clone())));
+    let info = use_memo(move || app.sessions.read().iter().find(|s| s.id == id_m).map(|s| (s.title.clone(), s.agent.clone(), s.pinned, s.archived)));
     let running = app.is_active(&id);
-    let (title, agent) = info().unwrap_or_else(|| ("Agent".into(), lary_core::AgentKind::ClaudeCode));
-    let (a, b) = (id.clone(), id.clone());
+    let (title, agent, pinned, archived) = info().unwrap_or_else(|| ("Agent".into(), lary_core::AgentKind::ClaudeCode, false, false));
+    let menu = use_signal(|| false);
+    let (i1, i2, i3, i4, i5, i6, i7) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     rsx! {
-        div { class: "main-head split-head",
-            span { class: "ctab on static",
+        div { class: "main-head pane-head split-head",
+            div { class: "ctab on", role: "tab", title: "{agent.display_name()} · {title}",
+                "data-ctx": "tab",
+                "data-drag-session": "{id}",
+                "data-drag-title": "{title}",
+                ondoubleclick: move |_| app.ui.write().modal = Some(Modal::Rename(i1.clone())),
+                oncontextmenu: move |e| {
+                    e.prevent_default();
+                    let c = e.client_coordinates();
+                    app.ui.write().tab_ctx = Some(TabCtx { view: View::Agent(i2.clone()), x: c.x, y: c.y });
+                },
                 span { class: "ic",
-                    if running { super::loaders::Orbit { size: 14 } } else { AgentGlyph { kind: agent } }
+                    if running { super::loaders::Orbit { size: 14 } } else { AgentGlyph { kind: agent.clone() } }
                 }
                 span { class: "t", dir: "auto", "{title}" }
             }
             DragRegion {}
-            button { class: "icon-btn", title: "Swap sides",
-                onclick: move |_| {
-                    let main = app.current_id();
-                    app.split.set(main);
-                    app.open_session(&a);
-                },
-                Icon { i: I::Swap, size: 15, stroke: 1.5 }
+            div { class: "menu-anchor",
+                button { class: "icon-btn", title: "Widget and chat", onclick: { let mut menu = menu; move |_| menu.set(true) }, Icon { i: I::More, size: 16 } }
+                Dropdown { open: menu, up: false, right: true,
+                    WidgetMenuItems { pane: id.clone(), chat: true, menu }
+                    div { class: "menu-sep" }
+                    MenuItem { label: "Rename".to_string(), icon: Some(I::Pencil), onclick: { let mut menu = menu; move |_| { menu.set(false); app.ui.write().modal = Some(Modal::Rename(i3.clone())); } } }
+                    MenuItem { label: "Fork".to_string(), icon: Some(I::Fork), onclick: { let mut menu = menu; move |_| { menu.set(false); app.fork(&i4, None); } } }
+                    MenuItem { label: if pinned { "Unpin".to_string() } else { "Pin".to_string() }, icon: Some(if pinned { I::PinOff } else { I::Pin }), onclick: { let mut menu = menu; move |_| { menu.set(false); app.toggle_pin(&i5); } } }
+                    MenuItem { label: if archived { "Unarchive".to_string() } else { "Archive".to_string() }, icon: Some(I::Archive), onclick: { let mut menu = menu; move |_| { menu.set(false); app.toggle_archive(&i6); } } }
+                    MenuItem { label: "Delete".to_string(), icon: Some(I::Trash), danger: true, onclick: { let mut menu = menu; move |_| { menu.set(false); app.ui.write().modal = Some(Modal::ConfirmDelete(i7.clone())); } } }
+                }
             }
-            button { class: "icon-btn", title: "Open in the whole window",
-                onclick: move |_| {
-                    app.split.set(None);
-                    app.open_session(&b);
-                },
-                Icon { i: I::AppWindow, size: 15, stroke: 1.5 }
+            if top_right {
+                WidgetPanelToggle {}
             }
-            button { class: "icon-btn", title: "Close side by side", onclick: move |_| app.split.set(None),
-                Icon { i: I::X, size: 15, stroke: 1.5 }
+        }
+    }
+}
+
+/// The side panel's button in a widget's header: the panel stays open as
+/// focus moves, showing the chat in focus's details (or its empty state).
+#[component]
+fn WidgetPanelToggle() -> Element {
+    let mut app = use_app();
+    let open = use_ui(|u| u.right_open)();
+    rsx! {
+        button { class: if open { "icon-btn on" } else { "icon-btn" },
+            title: if open { "Hide side panel (Ctrl+Shift+J)" } else { "Show side panel (Ctrl+Shift+J)" },
+            onclick: move |_| {
+                app.ui.write().right_open = !open;
+                app.update_config(|c| c.settings.right_panel_open = !open);
+            },
+            Icon { i: I::PanelRight, size: 16, stroke: 1.5 }
+        }
+    }
+}
+
+/// A widget waiting for its chat: the recent ones not on screen, one click
+/// each; its "⋯" menu splits or closes it.
+#[component]
+fn PickWidget(pick: String, first: bool, top_right: bool) -> Element {
+    let app = use_app();
+    let shown = app.panes.read().as_ref().map(|p| p.chats()).unwrap_or_default();
+    let recent: Vec<lary_core::SessionSummary> = app.sessions.read().iter().filter(|s| !s.archived && !shown.contains(&s.id)).take(9).cloned().collect();
+    let menu = use_signal(|| false);
+    rsx! {
+        // Never in focus: greyed like a chat that isn't, its list ready to click.
+        div { class: if first { "pane pick dim first" } else { "pane pick dim" }, "data-pane": "{pick}",
+            div { class: "main-head pane-head split-head",
+                span { class: "pick-title", "Choose a chat" }
+                DragRegion {}
+                div { class: "menu-anchor",
+                    button { class: "icon-btn", title: "Widget", onclick: { let mut menu = menu; move |_| menu.set(true) }, Icon { i: I::More, size: 16 } }
+                    Dropdown { open: menu, up: false, right: true,
+                        WidgetMenuItems { pane: pick.clone(), chat: false, menu }
+                    }
+                }
+                if top_right {
+                    WidgetPanelToggle {}
+                }
+            }
+            div { class: "pick-body",
+                if recent.is_empty() {
+                    div { class: "pick-empty", "No other chats yet" }
+                }
+                for s in recent {
+                    {
+                        let (k, sid) = (pick.clone(), s.id.clone());
+                        rsx! {
+                            button { key: "{s.id}", class: "pick-row", onclick: move |_| app.fill_pane(&k, &sid),
+                                span { class: "ic", AgentGlyph { kind: s.agent.clone() } }
+                                span { class: "t ellipsis", dir: "auto", "{s.title}" }
+                                span { class: "when", "{crate::state::rel_time(s.updated_at)}" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -272,7 +272,9 @@ pub fn Sidebar(#[props(default)] parked: bool) -> Element {
     let roomy = app.config.read().settings.sidebar_width >= 262;
     let focus_find = || document::eval("setTimeout(() => (document.querySelector('.side-find.open input') || document.querySelector('.side-find-row.open input'))?.focus(), 40)");
     let name = crate::state::display_name(&app.config.read());
-    let ctx = SideCtx { selected: selected.clone(), running: running.clone(), searching: !query.is_empty() };
+    // Split into widgets: every chat on screen is marked open.
+    let shown = app.panes.read().as_ref().filter(|p| p.count() > 1).map(|p| p.chats()).unwrap_or_default();
+    let ctx = SideCtx { selected: selected.clone(), shown, running: running.clone(), searching: !query.is_empty() };
 
     rsx! {
         aside { class: if parked { "sidebar parked" } else if side_open { "sidebar" } else { "sidebar closed" }, "aria-hidden": if side_open && !parked { "false" } else { "true" },
@@ -506,6 +508,8 @@ pub fn Sidebar(#[props(default)] parked: bool) -> Element {
 #[derive(Clone, PartialEq)]
 struct SideCtx {
     selected: Option<String>,
+    /// The chats in the widgets the chat area is split into.
+    shown: Vec<String>,
     running: Vec<String>,
     searching: bool,
 }
@@ -738,7 +742,7 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
         return rsx! { DraftRow { s, logo } };
     }
     let mut app = use_app();
-    let selected = ctx.selected.as_deref() == Some(s.id.as_str());
+    let selected = ctx.selected.as_deref() == Some(s.id.as_str()) || ctx.shown.contains(&s.id);
     // It waits for your answer (a permission, a question) while you're on
     // another chat: an unread mark, amber, instead of the working spinner.
     let asking = !selected && app.permissions.read().get(&s.id).is_some_and(|v| !v.is_empty());

@@ -767,9 +767,9 @@ pub fn Root() -> Element {
                 const pressed = e.key === ' ' && el && el.closest('button, a, summary, label, [role="button"], [role="checkbox"], [role="tab"]');
                 const open = [...document.querySelectorAll('.menu, .menu-backdrop, .overlay, .palette, [role="dialog"]')].some(m => m.offsetParent || m.getClientRects().length);
                 if (!typable && !pressed && !open) {
-                  const pane = el && el.closest('.chat-col');
-                  const ids = pane && pane.classList.contains('secondary') ? ['composer-input-2', 'composer-input'] : ['composer-input', 'composer-input-2'];
-                  const box = ids.map(i => document.getElementById(i)).find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly);
+                  // The chat in focus's box (split into widgets: the one in
+                  // focus, never a greyed one).
+                  const box = [document.querySelector('.pane.active .composer textarea.c-text'), document.getElementById('composer-input')].find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly);
                   // Focused now, the key's letter lands in it.
                   if (box) { box.focus(); const n = box.value.length; box.setSelectionRange(n, n); }
                 }
@@ -840,6 +840,40 @@ pub fn Root() -> Element {
               document.addEventListener('scroll', hide, true);
               document.addEventListener('selectionchange', () => { const s = window.getSelection(); if (!s || s.isCollapsed) hide(); });
             })();
+            // Split into widgets: a press on a greyed one focuses it and goes
+            // no further (its header's buttons work at once); scrolling it
+            // works as it is. The lines between widgets size them.
+            if (!window.__laryPanes) {
+              window.__laryPanes = true;
+              document.addEventListener('mousedown', (e) => {
+                const t = e.target; if (!t || !t.closest) return;
+                const line = t.closest('.pane-line');
+                if (line && e.button === 0) {
+                  e.preventDefault();
+                  const split = line.parentElement, across = split.classList.contains('across');
+                  const sa = line.previousElementSibling, sb = line.nextElementSibling;
+                  const r = split.getBoundingClientRect();
+                  let at = null;
+                  document.body.classList.add(across ? 'sizing-x' : 'sizing-y');
+                  const move = (ev) => {
+                    const f = across ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+                    at = Math.min(0.85, Math.max(0.15, f));
+                    sa.style.flex = at + ' 1 0'; sb.style.flex = (1 - at) + ' 1 0';
+                  };
+                  const up = () => {
+                    removeEventListener('mousemove', move, true); removeEventListener('mouseup', up, true);
+                    document.body.classList.remove('sizing-x', 'sizing-y');
+                    if (at != null) dioxus.send({ t: 'pane-at', path: line.dataset.path || '', at });
+                  };
+                  addEventListener('mousemove', move, true); addEventListener('mouseup', up, true);
+                  return;
+                }
+                const pane = t.closest('.pane.preview');
+                if (!pane || !pane.dataset.pane) return;
+                dioxus.send({ t: 'pane-focus', id: pane.dataset.pane });
+                if (!t.closest('.pane-head')) { e.preventDefault(); e.stopPropagation(); }
+              }, true);
+            }
             // Paste images / files / long text into the composer.
             document.addEventListener('paste', (e) => {
               const t = e.target;
@@ -1425,6 +1459,16 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
             }
         }
         Some("paste-plain") => menubar::paste_into_focused(),
+        // A greyed widget pressed: its chat in focus.
+        Some("pane-focus") => {
+            if let Some(id) = v["id"].as_str() {
+                if !id.starts_with("pick:") {
+                    app.open_session(id);
+                }
+            }
+        }
+        // A line between widgets dragged: its split's new share.
+        Some("pane-at") => app.size_pane(v["path"].as_str().unwrap_or(""), v["at"].as_f64().unwrap_or(0.5)),
         // The Quote button over agent text: an object in the chat's box.
         Some("quote") => {
             if let (Some(t), Some(id)) = (v["text"].as_str(), app.current_id()) {

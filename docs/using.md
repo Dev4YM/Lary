@@ -50,8 +50,25 @@ bar and the traffic lights sit over Lary's top bar.
 - Ctrl+W closes a tab and Ctrl+Tab cycles through them. Right-click a tab to
   close others, keep it, rename or fork it.
 
-**Side by side and drag and drop.** Drag a chat from the sidebar or a tab
-onto the chat area:
+**Side by side.** A chat's **⋯** menu splits the chat area into widgets:
+**Split right** or **Split down**, up to four (quarters). A new widget
+lists your recent chats to choose from. Each widget is a chat with its own
+composer and its own **⋯** for the widget (split it, swap places, show its
+chat alone, close it) and the chat (rename, fork, pin, archive, delete);
+right-click its tab for the tab's menu.
+
+- One widget is in focus; the others are greyed a little. Press one to
+  focus it (its first press only focuses; scrolling works as it is), then
+  type, answer or act in it. Typing anywhere goes to the chat in focus.
+- Drag the lines between widgets to size them.
+- The side panel's button is on the top right widget. The panel stays open
+  as focus moves and shows the chat in focus's details (or its empty
+  state).
+- Every chat on screen is marked open in the sidebar. Opening another chat
+  from the sidebar puts it in the widget in focus.
+
+**Drag and drop.** Drag a chat from the sidebar or a tab onto the chat
+area:
 
 - **Side by side:** work in both chats at once, each with its own composer.
 - **Open in new tab** or **Open here**.

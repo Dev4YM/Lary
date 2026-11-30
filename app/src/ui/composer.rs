@@ -290,7 +290,12 @@ pub fn Composer(
     // Only the newest width measurement counts (older ones can land late).
     let mut measure_seq = use_signal(|| 0u64);
 
-    let primary = input_id == "composer-input";
+    // The box of the chat on screen (in focus, when split into widgets):
+    // focus and pasted files go to it.
+    let primary = match &session_id {
+        Some(sid) => app.view.read().session_id() == Some(sid.as_str()),
+        None => input_id == "composer-input",
+    };
     // Pick up attachments produced elsewhere (paste, drop, menus).
     let inbox_len = crate::state::use_ui(|u| u.attach_inbox.len())();
     use_effect(use_reactive!(|inbox_len| {
@@ -415,7 +420,7 @@ pub fn Composer(
     use_effect(use_reactive!(|focus| {
         let _ = focus;
         if primary {
-            document::eval("setTimeout(() => document.getElementById('composer-input')?.focus(), 30)");
+            document::eval(&format!("setTimeout(() => document.getElementById('{input_id}')?.focus(), 30)"));
         }
     }));
 

@@ -178,6 +178,7 @@ icons! {
     Minimize2 => "minimize-2",
     Combine => "combine",
     Columns2 => "columns-2",
+    Rows2 => "rows-2",
     Orbit => "orbit",
     Prompt => "terminal",
     Minus => "minus",

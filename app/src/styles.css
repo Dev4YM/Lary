@@ -684,6 +684,37 @@ select.input { cursor: pointer; padding-right: 4px; }
 .head-link:hover { color: var(--fg); background: var(--hover); }
 .agent-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .chat-col { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+/* The chat area split into widgets (side by side, stacked, quarters): the
+   lines between them drag to size them; the widget in focus as it is, the
+   others greyed a little until pressed. */
+.panes-area { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.pane-split { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
+.pane-split.across { flex-direction: row; }
+.pane-split.stacked { flex-direction: column; }
+.pane-slot { min-width: 0; min-height: 0; display: flex; }
+.pane-slot > .pane, .pane-slot > .pane-split { flex: 1 1 0; }
+.pane-line { flex: 0 0 1px; position: relative; z-index: 25; background: var(--border); transition: background var(--t-1) ease; }
+.pane-line::after { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; cursor: col-resize; }
+.pane-split.stacked > .pane-line::after { top: -4px; bottom: -4px; left: 0; right: 0; cursor: row-resize; }
+.pane-line:hover, body.sizing-x .pane-line:hover, body.sizing-y .pane-line:hover { background: color-mix(in srgb, var(--accent-c, var(--blue)) 55%, var(--border)); }
+body.sizing-x, body.sizing-x * { cursor: col-resize !important; user-select: none; }
+body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: none; }
+.pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane.chat-col { flex: 1 1 0; max-width: none; }
+.pane .transcript-inner { padding-left: 20px; padding-right: 20px; }
+.pane .composer-wrap { padding-left: 16px; padding-right: 16px; }
+.pane .turn-nav { display: none; }
+.pane.dim::after { content: ""; position: absolute; inset: 0; z-index: 20; pointer-events: none; background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.pane-head { gap: 4px; }
+.app.side-closed:not(.sidebar-right) .pane.first > .main-head { padding-left: 42px; }
+.pick-title { padding-left: 6px; font-size: var(--ui-sm); color: var(--fg-2); }
+.pick-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 420px; margin: 0 auto; padding: 18px 16px; }
+.pick-row { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r-md); background: none; text-align: left; font-size: var(--ui-sm); color: var(--fg); }
+.pick-row:hover { background: var(--hover); }
+.pick-row .ic { display: inline-flex; flex-shrink: 0; }
+.pick-row .t { flex: 1; min-width: 0; }
+.pick-row .when { flex-shrink: 0; font-size: var(--ui-xs); color: var(--fg-3); }
+.pick-empty { padding: 24px 0; text-align: center; font-size: var(--ui-sm); color: var(--fg-3); }
 .chat-pane, .chat-pane.full, .chat-pane.split { background: var(--pane); border-right: none; }
 .tools-col { width: 220px; flex-shrink: 0; padding: 6px 16px 0 8px; display: flex; flex-direction: column; gap: 2px; }
 .tools-col .h { font-size: var(--ui-sm); color: var(--fg-3); padding: 0 8px 6px; }

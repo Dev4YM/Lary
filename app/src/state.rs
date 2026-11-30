@@ -94,6 +94,120 @@ pub fn store() -> &'static Store {
     STORE.get_or_init(|| Store::open_default().expect("cannot open Lary data directory"))
 }
 
+/// Chats side by side: the chat area split into widgets, each a chat or a
+/// place to choose one (`Pick`), side by side (`across`) or stacked, each
+/// split sized by its first part's share (`at`). At most [`MAX_PANES`].
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panes {
+    Chat(String),
+    Pick(u64),
+    Split { across: bool, at: f64, a: Box<Panes>, b: Box<Panes> },
+}
+
+/// The most widgets the chat area is split into (a quarter each).
+pub const MAX_PANES: usize = 4;
+
+impl Panes {
+    /// A widget's key: its chat's id, or `pick:<n>`.
+    pub fn key(&self) -> Option<String> {
+        match self {
+            Panes::Chat(id) => Some(id.clone()),
+            Panes::Pick(n) => Some(format!("pick:{n}")),
+            Panes::Split { .. } => None,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            Panes::Split { a, b, .. } => a.count() + b.count(),
+            _ => 1,
+        }
+    }
+
+    /// The widgets' keys, left to right and top to bottom.
+    pub fn keys(&self) -> Vec<String> {
+        match self {
+            Panes::Split { a, b, .. } => {
+                let mut v = a.keys();
+                v.extend(b.keys());
+                v
+            }
+            leaf => leaf.key().into_iter().collect(),
+        }
+    }
+
+    /// The chats shown, in order.
+    pub fn chats(&self) -> Vec<String> {
+        self.keys().into_iter().filter(|k| !k.starts_with("pick:")).collect()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.keys().iter().any(|k| k == key)
+    }
+
+    /// The widget at the top right (the side panel's button is on it).
+    pub fn top_right(&self) -> Option<String> {
+        match self {
+            Panes::Split { across: true, b, .. } => b.top_right(),
+            Panes::Split { a, .. } => a.top_right(),
+            leaf => leaf.key(),
+        }
+    }
+
+    /// Widget `key` replaced by `with`.
+    pub fn put(&mut self, key: &str, with: Panes) -> bool {
+        match self {
+            Panes::Split { a, b, .. } => a.put(key, with.clone()) || b.put(key, with),
+            leaf if leaf.key().as_deref() == Some(key) => {
+                *leaf = with;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Widget `key` taken out: the other side of its split takes the split's
+    /// place. None when nothing is left.
+    pub fn take(self, key: &str) -> Option<Panes> {
+        match self {
+            Panes::Split { across, at, a, b } => match (a.take(key), b.take(key)) {
+                (Some(a), Some(b)) => Some(Panes::Split { across, at, a: Box::new(a), b: Box::new(b) }),
+                (Some(x), None) | (None, Some(x)) => Some(x),
+                (None, None) => None,
+            },
+            leaf if leaf.key().as_deref() == Some(key) => None,
+            leaf => Some(leaf),
+        }
+    }
+
+    /// Widget `key` and the other side of its split change places.
+    pub fn swap(&mut self, key: &str) -> bool {
+        match self {
+            Panes::Split { a, b, .. } => {
+                if a.key().as_deref() == Some(key) || b.key().as_deref() == Some(key) {
+                    std::mem::swap(a, b);
+                    true
+                } else {
+                    a.swap(key) || b.swap(key)
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The split at `path` ("a", "ab", …: the sides taken from the top)
+    /// sized to `at`.
+    pub fn set_at(&mut self, path: &str, at: f64) {
+        let Panes::Split { a, b, at: share, .. } = self else { return };
+        match path.chars().next() {
+            None => *share = at.clamp(0.15, 0.85),
+            Some('a') => a.set_at(&path[1..], at),
+            Some(_) => b.set_at(&path[1..], at),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum View {
     Home,
@@ -533,8 +647,9 @@ pub struct App {
     pub stopping: Signal<HashMap<String, bool>>,
     /// Chat tabs in the header.
     pub tabs: Signal<Vec<ChatTab>>,
-    /// Session shown side by side with the current one.
-    pub split: Signal<Option<String>>,
+    /// Chats side by side (None: the chat shown alone): the chat on screen
+    /// is one of them, the widget in focus.
+    pub panes: Signal<Option<Panes>>,
     /// The prompt being edited in place (one at a time).
     pub editing: Signal<EditState>,
     /// Session being dragged (sidebar row or tab), for the drop targets.
@@ -661,7 +776,7 @@ impl App {
             steering: root_signal(HashMap::new()),
             stopping: root_signal(HashMap::new()),
             tabs: root_signal(Vec::new()),
-            split: root_signal(None),
+            panes: root_signal(None),
             editing: root_signal(EditState::default()),
             drag: root_signal(None),
             live: root_signal(HashMap::new()),
@@ -1062,15 +1177,22 @@ impl App {
         }
         self.ui.write().boot_note = if title.is_empty() { "Opening your last chat…".into() } else { format!("Opening “{title}”…") };
         set_opening_marker(Some(&id));
-        let split = l.split.filter(|s| *s != id && store().exists(s));
+        // The widgets as they were (or, from before them, the one chat side
+        // by side): their chats that still exist.
+        let panes = l.panes.clone().or_else(|| l.split.clone().filter(|s| *s != id).map(|s| Panes::Split { across: true, at: 0.5, a: Box::new(Panes::Chat(id.clone())), b: Box::new(Panes::Chat(s)) }));
+        let panes = panes.and_then(|p| p.chats().iter().filter(|c| !store().exists(c)).fold(Some(p), |p, gone| p.and_then(|p| p.take(gone)))).filter(|p| p.count() > 1 && p.has(&id));
         let (id2, id3) = (id.clone(), id.clone());
         self.load_then(
             &id3,
             move |app| {
                 app.navigate(View::Agent(id2.clone()));
-                if let Some(s) = split {
-                    let s2 = s.clone();
-                    app.load_then(&s, move |mut app| app.split.set(Some(s2)), |_| {});
+                if let Some(p) = panes {
+                    let others: Vec<String> = p.chats().into_iter().filter(|c| *c != id2).collect();
+                    let mut app2 = app;
+                    for c in &others {
+                        app.ensure_loaded(c);
+                    }
+                    app2.panes.set(Some(p));
                 }
                 app.booted();
                 // Opened and still running a while later: it's safe to
@@ -1099,7 +1221,8 @@ impl App {
         crate::keep::Layout {
             view: Some(self.view.read().clone()),
             tabs: self.tabs.read().clone(),
-            split: self.split.read().clone(),
+            split: None,
+            panes: self.panes.read().clone(),
             history: ui.history.clone(),
             hist_pos: ui.hist_pos,
             sidebar_open: ui.sidebar_open,
@@ -1213,9 +1336,9 @@ impl App {
     /// The chat on screen changed: an edit of a chat no longer shown stays
     /// kept with it, and the shown chat's kept edit comes back.
     fn swap_edit(mut self, shown: Option<&str>) {
-        let split = self.split.peek().clone();
+        let beside = self.panes.peek().as_ref().map(|p| p.chats()).unwrap_or_default();
         let chat = self.editing.peek().session.clone();
-        if chat.is_some() && chat.as_deref() != shown && chat != split {
+        if chat.is_some() && chat.as_deref() != shown && !chat.as_ref().is_some_and(|c| beside.contains(c)) {
             self.editing.set(EditState::default());
         }
         let Some(n) = shown else { return };
@@ -1339,26 +1462,96 @@ impl App {
         ui.hist_pos = pos;
     }
 
-    /// Drop tabs (and the split) of a session that was deleted or archived.
+    /// Drop tabs (and the widget) of a session that was deleted or archived.
     fn forget_tabs(mut self, id: &str) {
         self.tabs.write().retain(|t| t.view.session_id() != Some(id));
-        if self.split.peek().as_deref() == Some(id) {
-            self.split.set(None);
+        if self.panes.peek().as_ref().is_some_and(|p| p.has(id)) {
+            self.close_pane(id);
         }
     }
 
-    /// Show `id` side by side with the current session.
+    /// Split widget `key` (a chat, or a place to choose one; with none yet,
+    /// the chat shown) across or down: a place to choose a chat beside it.
+    pub fn split_pane(mut self, key: Option<&str>, across: bool) {
+        let Some(cur) = self.current_id() else { return };
+        let mut p = self.panes.peek().clone().unwrap_or(Panes::Chat(cur.clone()));
+        if p.count() >= MAX_PANES {
+            return self.toast(format!("The chat area holds {MAX_PANES} chats at most"));
+        }
+        let key = key.map(String::from).unwrap_or(cur);
+        let pick = Panes::Pick(rand_id());
+        let at_leaf = match key.strip_prefix("pick:") {
+            Some(n) => Panes::Pick(n.parse().unwrap_or(0)),
+            None => Panes::Chat(key.clone()),
+        };
+        if p.put(&key, Panes::Split { across, at: 0.5, a: Box::new(at_leaf), b: Box::new(pick) }) {
+            self.panes.set(Some(p));
+        }
+    }
+
+    /// Widget `key` closed: the rest fill its room; with one left, it's the
+    /// chat shown alone. A chat closed in focus hands focus to another.
+    pub fn close_pane(mut self, key: &str) {
+        let Some(p) = self.panes.peek().clone() else { return };
+        let rest = p.take(key);
+        let left = rest.as_ref().map(|r| r.chats()).unwrap_or_default();
+        self.panes.set(rest.filter(|r| r.count() > 1));
+        if self.current_id().as_deref() == Some(key) {
+            if let Some(next) = left.first() {
+                self.navigate(View::Agent(next.clone()));
+            }
+        }
+    }
+
+    /// A place to choose a chat gets chat `id` (focused).
+    pub fn fill_pane(mut self, key: &str, id: &str) {
+        if !self.ensure_loaded(id) {
+            return;
+        }
+        let Some(mut p) = self.panes.peek().clone() else { return };
+        // A chat already in a widget moves here.
+        if p.has(id) {
+            p = match p.take(id) {
+                Some(p) => p,
+                None => return,
+            };
+        }
+        if p.put(key, Panes::Chat(id.to_string())) {
+            self.panes.set(Some(p));
+            self.navigate(View::Agent(id.to_string()));
+        }
+    }
+
+    /// Widget `key` and the other side of its split change places.
+    pub fn swap_pane(mut self, key: &str) {
+        let Some(mut p) = self.panes.peek().clone() else { return };
+        if p.swap(key) {
+            self.panes.set(Some(p));
+        }
+    }
+
+    /// A split resized (by its line): its first side's share.
+    pub fn size_pane(mut self, path: &str, at: f64) {
+        let Some(mut p) = self.panes.peek().clone() else { return };
+        p.set_at(path, at);
+        self.panes.set(Some(p));
+    }
+
+    /// Show `id` side by side with the current session (beside the chat in
+    /// focus; with the area full, in its place).
     pub fn open_split(mut self, id: &str) {
         if !self.ensure_loaded(id) {
             return;
         }
-        if self.current_id().as_deref() == Some(id) {
+        let Some(cur) = self.current_id() else { return self.open_session(id) };
+        if cur == id || self.panes.peek().as_ref().is_some_and(|p| p.has(id)) {
             return;
         }
-        if self.current_id().is_none() {
-            return self.open_session(id);
+        let mut p = self.panes.peek().clone().unwrap_or(Panes::Chat(cur.clone()));
+        let with = if p.count() >= MAX_PANES { Panes::Chat(id.to_string()) } else { Panes::Split { across: true, at: 0.5, a: Box::new(Panes::Chat(cur.clone())), b: Box::new(Panes::Chat(id.to_string())) } };
+        if p.put(&cur, with) {
+            self.panes.set(Some(p));
         }
-        self.split.set(Some(id.to_string()));
     }
 
     /// Show `id` side by side, on the left: the open session moves right.
@@ -1367,11 +1560,17 @@ impl App {
             return;
         }
         let Some(cur) = self.current_id() else { return self.open_session(id) };
-        if cur == id {
+        if cur == id || self.panes.peek().as_ref().is_some_and(|p| p.has(id)) {
             return;
         }
-        self.split.set(Some(cur));
-        self.open_session(id);
+        let mut p = self.panes.peek().clone().unwrap_or(Panes::Chat(cur.clone()));
+        if p.count() >= MAX_PANES {
+            return self.toast(format!("The chat area holds {MAX_PANES} chats at most"));
+        }
+        if p.put(&cur, Panes::Split { across: true, at: 0.5, a: Box::new(Panes::Chat(id.to_string())), b: Box::new(Panes::Chat(cur.clone())) }) {
+            self.panes.set(Some(p));
+            self.navigate(View::Agent(id.to_string()));
+        }
     }
 
     pub fn new_agent(mut self) {
@@ -1483,10 +1682,15 @@ impl App {
     }
 
     fn show_session(mut self, id: &str) {
-        self.navigate(View::Agent(id.to_string()));
-        if self.split.peek().as_deref() == Some(id) {
-            self.split.set(None);
+        // Split into widgets: a chat in one is focused; another takes the
+        // place of the chat in focus.
+        let (panes, cur) = (self.panes.peek().clone(), self.current_id());
+        if let (Some(mut p), Some(cur)) = (panes, cur) {
+            if !p.has(id) && p.put(&cur, Panes::Chat(id.to_string())) {
+                self.panes.set(Some(p));
+            }
         }
+        self.navigate(View::Agent(id.to_string()));
         let unread = self.peek_session(id, |s| s.unread).unwrap_or(false);
         if unread {
             self.update_session(id, |s| s.unread = false);
@@ -1567,7 +1771,7 @@ impl App {
             return;
         };
         // A session shown side by side keeps its place; otherwise show it.
-        if self.split.peek().as_deref() != Some(id.as_str()) {
+        if !self.panes.peek().as_ref().is_some_and(|p| p.has(&id)) {
             self.navigate(View::Agent(id.clone()));
         }
         // Lary's own copy of the harness, fetched the first time it's needed.
@@ -1859,7 +2063,7 @@ impl App {
                 // Coalesce bursts of events into one render per frame.
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
-            let is_current = app.current_id().as_deref() == Some(id.as_str()) || app.split.peek().as_deref() == Some(id.as_str());
+            let is_current = app.current_id().as_deref() == Some(id.as_str()) || app.panes.peek().as_ref().is_some_and(|p| p.has(&id));
             let title = app.mutate_session(&id, |s| {
                 if !rec.finished {
                     rec.finish(s, false);
@@ -3503,6 +3707,33 @@ pub fn rel_time(t: chrono::DateTime<chrono::Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chat_area_splits_into_widgets() {
+        let chat = |s: &str| Panes::Chat(s.into());
+        // One chat split right, then the new place split down: a and a pick
+        // beside it, then that pick over another.
+        let mut p = chat("a");
+        assert!(p.put("a", Panes::Split { across: true, at: 0.5, a: Box::new(chat("a")), b: Box::new(Panes::Pick(1)) }));
+        assert!(p.put("pick:1", Panes::Split { across: false, at: 0.5, a: Box::new(Panes::Pick(1)), b: Box::new(Panes::Pick(2)) }));
+        assert_eq!(p.keys(), vec!["a", "pick:1", "pick:2"]);
+        assert_eq!(p.count(), 3);
+        // The top right widget: the right side's top one.
+        assert_eq!(p.top_right().as_deref(), Some("pick:1"));
+        assert!(p.put("pick:1", chat("b")));
+        assert_eq!(p.chats(), vec!["a", "b"]);
+        // Sized, swapped, and one taken out: its neighbour takes its room.
+        p.set_at("", 0.3);
+        assert!(matches!(&p, Panes::Split { at, .. } if (*at - 0.3).abs() < 1e-9));
+        assert!(p.swap("b"));
+        assert_eq!(p.keys(), vec!["a", "pick:2", "b"]);
+        let p = p.take("pick:2").unwrap();
+        assert_eq!(p.keys(), vec!["a", "b"]);
+        let p = p.take("a").unwrap();
+        assert_eq!(p, chat("b"));
+        assert_eq!(p.take("b"), None);
+    }
+
 
     #[test]
     fn chats_without_a_project_go_home() {

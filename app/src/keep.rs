@@ -109,9 +109,12 @@ pub struct Layout {
     /// Subagent tabs beside their chats.
     #[serde(default)]
     pub tabs: Vec<ChatTab>,
-    /// The chat shown side by side.
-    #[serde(default)]
+    /// The chat shown side by side (before the widgets; read only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
+    /// The chat area split into widgets.
+    #[serde(default)]
+    pub panes: Option<crate::state::Panes>,
     #[serde(default)]
     pub history: Vec<View>,
     #[serde(default)]
@@ -425,6 +428,7 @@ mod tests {
             view: Some(View::Subagent { session: "s1".into(), tool: "t1".into() }),
             tabs: vec![ChatTab { view: View::Subagent { session: "s1".into(), tool: "t1".into() }, preview: true }],
             split: Some("s2".into()),
+            panes: Some(crate::state::Panes::Split { across: true, at: 0.4, a: Box::new(crate::state::Panes::Chat("s1".into())), b: Box::new(crate::state::Panes::Pick(7)) }),
             history: vec![View::Home, View::Settings(crate::state::SettingsTab::Models), View::Agent("s1".into())],
             hist_pos: 2,
             sidebar_open: false,

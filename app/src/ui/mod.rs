@@ -859,8 +859,10 @@ pub fn Root() -> Element {
                 }
                 return;
               }
+              // Text goes in the box as text up to 900 lines (or 100,000
+              // characters); only more than that becomes an attachment.
               const text = cd.getData('text/plain') || '';
-              if (text.length > 2500 || text.split('\n').length > 40) {
+              if (text.length > 100000 || text.split('\n').length > 900) {
                 e.preventDefault();
                 dioxus.send({ t: 'paste-text', text });
               }

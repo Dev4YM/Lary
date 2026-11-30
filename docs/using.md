@@ -133,16 +133,27 @@ onto the chat area:
   shows it beside the model ("Opus 5.5 High · Ultracode"). The gear at
   the bottom of the rail opens the harnesses' models in Settings.
 - `@` opens on what you can mention: **Files** (browse the project's
-  folders, or add a whole folder), **Chats**, Claude Code's agents (to
-  **Run as** or as **Subagents**) and the **Git diff**. Typing searches all
-  of them at once. A kind opens in the same menu, with the way back at its
-  top (← or Backspace with nothing typed); → opens the highlighted one.
-- `/` lists what you can do: the modes, **Model** and **Reasoning** (each a
-  page of the menu), a new chat, fork, the agent's own **Commands**,
-  **Skills** and MCP prompts, and Lary's commands with their `/name` at
-  the right. Typing searches them, models included.
+  folders, or add a whole folder), **Upload files** (from this computer),
+  **Sessions** (another of Lary's chats, or a harness's own session on this
+  computer), Claude Code's agents (to **Run as** or as **Subagents**) and
+  the **Git diff**. Typing searches all of them at once.
+- `/` lists what you can do: the modes, **Model** and **Reasoning**, a new
+  chat, fork, the agent's own **Commands**, **Skills** and MCP prompts, and
+  Lary's commands with their `/name` at the right. Typing searches them,
+  models included.
+- The menus are paths: the box says where the menu is. `/reasoning:` is the
+  Reasoning page and `/model:op` searches the models for "op";
+  `@sessions:` (or `@chats:`) is Sessions and `@files:src/ui/` that folder
+  of the project. Type a path to go there; pick a page and its path is
+  written; ← or Backspace with nothing searched takes a step back.
+- The "+" beside the box attaches files and images, opens those pages
+  (a file, a session, a subagent, the diff, the agent's commands and
+  skills, each with its path at the right) and turns plan mode on, forks
+  the chat or opens its MCP servers.
 - `@` and `/` work wherever the cursor is, on any line of the message.
-- Paste or drop images and files. Ctrl+Shift+V pastes long text as text.
+- Paste or drop images and files. Pasted text goes in the box up to 900
+  lines (or 100,000 characters); more than that is attached as a file, and
+  Ctrl+Shift+V pastes it as text anyway.
 - Messages sent while the agent works steer the running turn or wait in a
   queue (Settings → Agents; Ctrl+Enter does the other). A queued message can be sent at once or taken back.
   The box goes back to one line once a message is sent. Typing fast,

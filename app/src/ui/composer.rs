@@ -1998,7 +1998,7 @@ fn ModelPicker(
                     }
                     for (k, name, _, _) in sections.iter().cloned() {
                         button { key: "{k.id()}", class: "mp-tab", "data-sec": "{k.id()}", title: "{name}",
-                            if let Some(svg) = agent_logo(&k) { Logo { svg, size: 17 } } else { Icon { i: I::Bot, size: 16 } }
+                            if let Some(svg) = agent_logo(&k) { Logo { svg, size: 16 } } else { Icon { i: I::Bot, size: 15 } }
                         }
                     }
                 }
@@ -2033,37 +2033,71 @@ const PICKER_JS: &str = r#"
 requestAnimationFrame(() => requestAnimationFrame(() => {
   const p = document.querySelector('.menu.model-picker'); if (!p) return;
   const list = p.querySelector('.mp-list'), rail = p.querySelector('.mp-rail');
-  // Lary's grain: ordered (Bayer) dither masks, drawn once at the screen's
+  // Lary's grain: ordered (Bayer) dither masks drawn once at the screen's
   // own pixels: the reasoning bar's (no dots for its first stretch, then
-  // more and more along it) and the card's corner (densest at the top
-  // right, thinning out). The ink itself is CSS's, so it follows the theme.
-  // Each is a strip of frames, one under the other, that CSS steps through:
-  // the bar's dots crawl a cell at a time toward the knob with a denser wave
-  // running through them; the corner's twinkle.
+  // more and more along it) and the card's corner (densest at the top right,
+  // thinning out). The ink itself is CSS's, so it follows the theme. And the
+  // stir a picked level gives the bar (`__laryStir`, below).
   const root = document.documentElement;
   if (!root.style.getPropertyValue('--mc-ramp')) {
     const dpr = window.devicePixelRatio || 1, s = Math.max(1, Math.round(2 * dpr));
     const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
     // Each frame is followed by a blank strip (CSS steps by `h + 4` px), so
     // rounding at a fractional screen scale never shows a sliver of the
-    // next frame at the edge.
-    const strip = (w, h, frames, density) => {
+    // next frame at the edge. `dot(x, y, frame)` says whether a cell is ink
+    // (x and y from 0 to 1 across the frame).
+    const strip = (w, h, frames, dot) => {
       const fw = Math.round(w * dpr), fh = Math.round(h * dpr), stride = Math.round((h + 4) * dpr);
       const c = document.createElement('canvas'); c.width = fw; c.height = stride * frames;
       const g = c.getContext('2d'); g.fillStyle = '#000';
       for (let f = 0; f < frames; f++) {
         for (let y = 0, j = 0; y + s <= fh; y += s, j++) for (let x = 0, i = 0; x < fw; x += s, i++) {
-          const t = (bayer[(j % 4) * 4 + (((i - f) % 4) + 4) % 4] + 0.5) / 16;
-          if (density((x + s / 2) / fw, (y + s / 2) / fh, f / frames) > t) g.fillRect(x, f * stride + y, s, s);
+          if (dot((x + s / 2) / fw, (y + s / 2) / fh, f, i, j)) g.fillRect(x, f * stride + y, s, s);
         }
       }
       return 'url(' + c.toDataURL() + ')';
     };
-    const wave = (x, phase) => Math.pow(Math.max(0, Math.cos(2 * Math.PI * (x * 1.5 - phase))), 6);
-    // Frames a multiple of the 4-cell pattern: the crawl loops seamlessly.
-    root.style.setProperty('--mc-ramp', strip(292, 32, 12, (x, _y, ph) => Math.pow(Math.max(0, (x - 0.08) / 0.92), 1.1) * (0.62 + 0.22 * wave(x, ph))));
+    const ordered = (density) => (x, y, _f, i, j) => density(x, y) > (bayer[(j % 4) * 4 + (i % 4)] + 0.5) / 16;
+    // The bar's: a cell clear above and below the dots, so they sit inside
+    // it evenly.
+    const ramp = (x, y) => (y < 2 / 32 || y > 30 / 32 ? 0 : Math.pow(Math.max(0, (x - 0.08) / 0.92), 1.1) * 0.7);
+    root.style.setProperty('--mc-ramp', strip(276, 32, 1, ordered(ramp)));
     // (Thinned out before the first fact's row, so no text sits on dots.)
-    root.style.setProperty('--mc-corner', strip(200, 80, 8, (x, y, ph) => Math.pow(Math.max(0, 1 - Math.hypot(1 - x, y * 1.7)), 1.5) * (0.8 + 0.12 * Math.sin(2 * Math.PI * (ph + x * 2 + y)))));
+    root.style.setProperty('--mc-corner', strip(200, 80, 1, ordered((x, y) => Math.pow(Math.max(0, 1 - Math.hypot(1 - x, y * 1.7)), 1.5) * 0.85)));
+    // A picked level stirs the bar: the dots along the knob's way (from the
+    // level it left to the one picked), a few of them, shift a cell at
+    // random and slide back, fewer each frame; the last frame is the still
+    // pattern itself, and nothing else of the bar moves. Drawn for the pick,
+    // played once by CSS (`.stirring`), then the bar is still again.
+    window.__laryStir = (from, to) => {
+      const sl = document.querySelector('.mp-card .mc-slider');
+      if (!sl || document.querySelector('.app.no-motion') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const W = 276, k = 14, gp = 2, frames = 8;
+      const at = (q) => ((W - k - 2 * gp) * q + gp + k / 2) / W;
+      const a = Math.min(at(from), at(to)), b = Math.max(at(from), at(to));
+      const fw = Math.round(W * dpr), fh = Math.round(32 * dpr), stride = Math.round(36 * dpr);
+      const cols = Math.floor(fw / s), rows = Math.floor(fh / s);
+      const c = document.createElement('canvas'); c.width = fw; c.height = stride * frames;
+      const g = c.getContext('2d'); g.fillStyle = '#000';
+      for (let f = 0; f < frames; f++) {
+        const fade = f === frames - 1 ? 0 : Math.pow(1 - f / (frames - 1), 1.2);
+        for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+          const x = (i * s + s / 2) / fw;
+          if (!(ramp(x, (j * s + s / 2) / fh) > (bayer[(j % 4) * 4 + (i % 4)] + 0.5) / 16)) continue;
+          // How near the knob's way, in cells.
+          const off = x < a ? (a - x) * fw / s : x > b ? (x - b) * fw / s : 0;
+          let di = 0, dj = 0;
+          if (Math.random() < 0.45 * fade * Math.exp(-off / 5)) { di = Math.floor(Math.random() * 3) - 1; dj = Math.floor(Math.random() * 3) - 1; }
+          // (Never into the clear row above or below the dots.)
+          const ii = Math.min(cols - 1, Math.max(0, i + di));
+          const jj = ramp(0.99, ((j + dj) * s + s / 2) / fh) > 0 ? j + dj : j;
+          g.fillRect(ii * s, f * stride + jj * s, s, s);
+        }
+      }
+      sl.style.setProperty('--mc-stir', 'url(' + c.toDataURL() + ')');
+      sl.classList.remove('stirring'); void sl.offsetWidth; sl.classList.add('stirring');
+      clearTimeout(sl.__stirT); sl.__stirT = setTimeout(() => sl.classList.remove('stirring'), 700);
+    };
   }
   // The card never covers the picker: on its right where it fits across,
   // else its left, moved up into the window if it would run past the
@@ -2073,7 +2107,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
   // window resizes.
   const place = () => {
     const card = p.querySelector('.mp-card'); if (!card || !p.isConnected) return;
-    const r = p.getBoundingClientRect(), w = card.offsetWidth || 320, h = card.scrollHeight, g = 8, pad = 8, W = innerWidth, H = innerHeight;
+    const r = p.getBoundingClientRect(), w = card.offsetWidth || 304, h = card.scrollHeight, g = 8, pad = 8, W = innerWidth, H = innerHeight;
     // The window's own title bar draws over everything: the room starts below it.
     const top = (document.querySelector('.menubar')?.getBoundingClientRect().bottom || 0) + pad;
     const inX = (x) => Math.min(Math.max(x, pad), W - pad - w) - x, inY = (y) => Math.max(Math.min(y, H - pad - h), top) - y;
@@ -2092,7 +2126,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     // card, else over the list's edge when the window has no room.
     const rail = p.querySelector('.mp-rail');
     if (rail) {
-      const rw = 48 + 6, roomL = r.left - rw >= pad, roomR = r.right + rw <= W - pad;
+      const rw = 44 + 6, roomL = r.left - rw >= pad, roomR = r.right + rw <= W - pad;
       const at = side !== 'left' && roomL ? 'left' : side !== 'right' && roomR ? 'right' : 'inside';
       rail.classList.toggle('to-right', at === 'right');
       rail.classList.toggle('inside', at === 'inside');
@@ -2317,10 +2351,12 @@ fn ModelCard(
                             }
                         }
                     }
+                    // The account the chat runs as (the windows above are its
+                    // plan's), one of the harness's own.
                     if accounts.len() > 1 {
-                        div { class: "mc-fact mc-accts",
-                            span { class: "k", "Runs as" }
-                            div { class: "mc-acct-list",
+                        div { class: "mc-accts",
+                            span { class: "k", "Account" }
+                            div { class: "mc-seg",
                                 for a in accounts {
                                     {
                                         let on = runs_as.as_deref() == Some(a.id.as_str());
@@ -2328,7 +2364,7 @@ fn ModelCard(
                                         let tip = match (ok, email) { (true, Some(e)) => format!("Signed in as {e}"), (true, None) => "Signed in".to_string(), (false, _) => "Not signed in".to_string() };
                                         let aid = a.id.clone();
                                         rsx! {
-                                            button { key: "{a.id}", class: if on { "mp-acct on" } else if ok { "mp-acct" } else { "mp-acct off" }, title: "{tip}",
+                                            button { key: "{a.id}", class: if on { "on" } else if ok { "" } else { "off" }, title: "{tip}",
                                                 onclick: move |e| { e.stop_propagation(); onaccount.call(aid.clone()); },
                                                 "{a.label}"
                                             }
@@ -2393,13 +2429,14 @@ fn ModelCard(
 }
 
 /// Reasoning, as a slider: a stop for each level, the bar filled up to the
-/// one picked (it moves there, eased); a click or a drag across it picks.
+/// one picked (it moves there on a spring, and a pick stirs the dots along
+/// the knob's way); a click or a drag across it picks.
 #[component]
 fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHandler<String>) -> Element {
     let n = efforts.len().max(1);
     let idx = selected.as_ref().and_then(|s| efforts.iter().position(|e| e == s)).unwrap_or(0);
     // Where a level sits along the bar, 0 to 1 (the knob's place for it).
-    let at = |i: usize| if n > 1 { i as f64 / (n - 1) as f64 } else { 1.0 };
+    let at = move |i: usize| if n > 1 { i as f64 / (n - 1) as f64 } else { 1.0 };
     rsx! {
         div { class: "mc-slider", role: "slider", "aria-valuenow": "{idx}", "aria-valuemax": "{n - 1}", style: "--p: {at(idx):.4};",
             // Under the fill: it covers and uncovers them as it moves.
@@ -2419,12 +2456,20 @@ fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHan
                             Some(n) => format!("{} · {n}", lary_agents::models::effort_label(&e)),
                             None => lary_agents::models::effort_label(&e).to_string(),
                         };
+                        // A level other than the one shown: picked, and the
+                        // dots along the knob's way stir (the picker's script).
+                        let pick = move |e: String| {
+                            if i != idx {
+                                document::eval(&format!("window.__laryStir && window.__laryStir({:.4}, {:.4})", at(idx), at(i)));
+                            }
+                            onpick.call(e);
+                        };
                         rsx! {
                             button { key: "{e}", class: if i == idx { "stop on" } else { "stop" }, title: "{tip}",
-                                onmousedown: move |_| onpick.call(e2.clone()),
+                                onmousedown: move |_| pick(e2.clone()),
                                 onmouseenter: move |ev: MouseEvent| {
                                     if ev.held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
-                                        onpick.call(e3.clone());
+                                        pick(e3.clone());
                                     }
                                 },
                             }
@@ -2446,7 +2491,7 @@ fn PickRowItem(agent: AgentKind, row: PickRow, checked: bool, onpick: EventHandl
             onclick: move |_| onpick.call(()),
             onmouseenter: move |_| onhover.call(()),
             onfocus: move |_| onhover.call(()),
-            span { class: "lg", if let Some(svg) = mlogo { Logo { svg, size: 17 } } else { Icon { i: I::Sparkle, size: 16, stroke: 1.5 } } }
+            span { class: "lg", if let Some(svg) = mlogo { Logo { svg, size: 16 } } else { Icon { i: I::Sparkle, size: 15, stroke: 1.5 } } }
             span { class: "mp-name",
                 span { class: "mp-label", "{row.label}" }
                 if !row.note.is_empty() { span { class: "mp-note", "{row.note}" } }

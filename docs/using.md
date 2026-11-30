@@ -36,8 +36,19 @@ bar and the traffic lights sit over Lary's top bar.
 - The filter menu groups by status, project or agent, sorts by activity,
   creation or name, and can show archived chats. Search opens from the
   magnifier icon.
-- A status dot on every chat: running, needs input, ready for review,
-  unread.
+- A status dot on every chat, pinned or not: running, needs input, ready
+  for review, unread. Its agent's icon sits at the right, before the time;
+  when a long title needs the room, the icon gives way first, fading from
+  its left edge.
+- **Rest on a chat** and a card opens beside the sidebar: its agent and
+  project, how long ago (or that it's working, or waiting for you), its
+  full title, where it runs, its model and its changes. Moving to the next
+  chat shows its card at once.
+- **Drag to reorder** projects (by their row), the side panel's tabs,
+  browser tabs and queued messages: the item lifts and follows the pointer,
+  the others slide aside where it would land, and letting go settles it
+  there (Esc puts it back). A tab pulled well off its row becomes a chat or
+  page dragged into the window.
 - You at the bottom: one badge that opens Profile, Settings, Plan & Usage,
   Appearance, Harnesses, What's new and About. A dot on it means an agent
   has an update. New Agent, Automations and Customize stay at the top

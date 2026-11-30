@@ -253,8 +253,6 @@ pub fn Composer(
     // kept with the chat; the queued row being dragged and where it would
     // land, and the queued message being edited with the draft it set aside.
     let mut dock = super::use_kept(session_id.as_deref().unwrap_or_default(), "dock", || None::<super::tasks::DockCard>);
-    let mut q_drag = use_signal(|| None::<usize>);
-    let mut q_over = use_signal(|| None::<usize>);
     let q_edit = use_signal(|| None::<(u64, String, Vec<Part>, Vec<MentionChip>)>);
     let mut send_menu = use_signal(|| false);
     // Files, folders, chats, the diff, skills and subagents the text refers
@@ -1366,32 +1364,20 @@ pub fn Composer(
                             span { class: "grow" }
                             button { class: "icon-btn", title: "Collapse", onclick: move |_| dock.set(None), Icon { i: I::Minus, size: 13 } }
                         }
-                        div { class: "tk-card-list queue-list",
-                        for (qi, q) in queued.clone().into_iter().enumerate() {
+                        // Rows dragged into another order (see the sorting script).
+                        div { class: "tk-card-list queue-list", "data-sort": "queue", "data-sort-scope": "{session_id.clone().unwrap_or_default()}",
+                        for q in queued.clone().into_iter() {
                             {
                                 let sid = session_id.clone().unwrap_or_default();
                                 let editing = q_edit.read().as_ref().map(|e| e.0) == Some(q.id);
-                                let over = q_over() == Some(qi) && q_drag().is_some_and(|d| d != qi);
                                 let thumb = q.attachments.iter().find(|a| matches!(a, Part::Image { .. })).and_then(crate::state::image_src);
                                 let files = q.attachments.iter().filter(|a| matches!(a, Part::File { .. })).count();
-                                let (s1, s2, s3, s4) = (sid.clone(), sid.clone(), sid.clone(), sid.clone());
+                                let (s2, s3, s4) = (sid.clone(), sid.clone(), sid.clone());
                                 let (q1, q2) = (q.clone(), q.clone());
                                 let mut cls = String::from("queue-row");
                                 if editing { cls.push_str(" editing"); }
-                                if over { cls.push_str(" over"); }
-                                if q_drag() == Some(qi) { cls.push_str(" dragging"); }
                                 rsx! {
-                                    div { key: "{q.id}", class: "{cls}", draggable: "true",
-                                        ondragstart: move |e| { e.stop_propagation(); q_drag.set(Some(qi)); },
-                                        ondragover: move |e| { e.prevent_default(); e.stop_propagation(); if q_over() != Some(qi) { q_over.set(Some(qi)); } },
-                                        ondrop: move |e| {
-                                            e.prevent_default();
-                                            e.stop_propagation();
-                                            if let Some(from) = q_drag() { app.queue_move(&s1, from, qi); }
-                                            q_drag.set(None);
-                                            q_over.set(None);
-                                        },
-                                        ondragend: move |_| { q_drag.set(None); q_over.set(None); },
+                                    div { key: "{q.id}", class: "{cls}", "data-sort-key": "{q.id}",
                                         span { class: "grip", Icon { i: I::Grip, size: 12 } }
                                         if let Some(src) = thumb { img { class: "q-thumb", src: "{src}" } }
                                         else if files > 0 { span { class: "q-file", Icon { i: I::Paperclip, size: 12 } } }

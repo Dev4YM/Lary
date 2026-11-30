@@ -367,7 +367,7 @@ pub fn Sidebar(#[props(default)] parked: bool) -> Element {
                         }
                     }
                 }
-                div { class: "side-sec",
+                div { class: "side-sec", "data-sort": "projects",
                     div { class: "side-sec-head",
                         span { class: "grow", "{group_label}" }
                         div { class: "menu-anchor",
@@ -554,8 +554,9 @@ fn RepoGroup(
     let title = path.clone().unwrap_or_else(|| if agent.is_some() { name.clone() } else { "Chats without a project".into() });
     let drag = if draggable { rkey.clone() } else { String::new() };
     rsx! {
-        div { class: if open && !items.is_empty() { "repo-group open" } else { "repo-group" }, "data-project": "{drag}",
-            div { class: if open { "repo-row open" } else { "repo-row" }, role: "button", title: "{title}", "data-drag-project": "{drag}", "data-ctx": "project",
+        // Dragged by its row into another place (see the sorting script).
+        div { class: if open && !items.is_empty() { "repo-group open" } else { "repo-group" }, "data-project": "{drag}", "data-sort-key": "{drag}",
+            div { class: if open { "repo-row open" } else { "repo-row" }, role: "button", title: "{title}", "data-sort-handle": "true", "data-ctx": "project",
                 onclick: move |_| app.set_group_open(&k, !open),
                 oncontextmenu: move |e| {
                     e.prevent_default();

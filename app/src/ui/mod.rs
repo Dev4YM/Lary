@@ -1164,7 +1164,7 @@ pub fn Root() -> Element {
                 st.zone = z;
               };
               window.addEventListener('pointermove', (e) => {
-                if (!st) return;
+                if (!st || window.__larySorting) return;
                 if (!st.active) {
                   if (Math.hypot(e.clientX - st.x0, e.clientY - st.y0) < 6) return;
                   st.active = true;
@@ -1197,81 +1197,168 @@ pub fn Root() -> Element {
               window.addEventListener('blur', () => end(true));
               window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st && st.active) { e.stopPropagation(); end(true); } }, true);
             })();
-            // Drag a project (its header row) into another place in the
-            // sidebar: it lifts and follows the pointer, a line shows where
-            // it lands, and on drop the projects slide into their new order.
-            (() => {
-              let pd = null;
-              const groups = () => [...document.querySelectorAll('[data-project]')].filter(g => g.getAttribute('data-project'));
+            // Dragging to reorder (projects, tabs, queued messages): a list
+            // is `data-sort="<kind>"` (with `data-sort-axis="x"` for a row),
+            // its items `data-sort-key`; an item with a `data-sort-handle`
+            // inside drags by that only. The item lifts out of its list,
+            // drawn above everything (no list edge cuts it or its shadow),
+            // and follows the pointer both ways; the others slide aside to
+            // open the gap where it would land, and the drop settles it there.
+            if (!window.__larySort) {
+              window.__larySort = true;
+              let sd = null;
+              const NO = 'button, input, textarea, select, a[href], [contenteditable="true"], .menu, .x';
+              const listOf = (el) => el.closest('[data-sort]');
+              const itemsOf = (list) => [...list.querySelectorAll('[data-sort-key]')].filter((i) => listOf(i) === list && i.getClientRects().length);
+              const scrollerOf = (el) => {
+                for (let n = el; n && n !== document.body; n = n.parentElement) {
+                  const s = getComputedStyle(n);
+                  if (/(auto|scroll)/.test(s.overflowY + s.overflowX) && (n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth)) return n;
+                }
+                return null;
+              };
               document.addEventListener('pointerdown', (e) => {
                 if (e.button !== 0 || !(e.target instanceof Element)) return;
-                const row = e.target.closest('[data-drag-project]');
-                if (!row || !row.getAttribute('data-drag-project') || e.target.closest('button')) return;
-                pd = { key: row.getAttribute('data-drag-project'), x0: e.clientX, y0: e.clientY, active: false, group: row.closest('[data-project]'), line: null, before: undefined };
+                const item = e.target.closest('[data-sort-key]');
+                if (!item || !item.getAttribute('data-sort-key')) return;
+                const list = listOf(item);
+                if (!list) return;
+                // Its own buttons and fields stay theirs.
+                const no = e.target.closest(NO);
+                if (no && no !== item && item.contains(no)) return;
+                const handle = item.querySelector('[data-sort-handle]');
+                if (handle && !e.target.closest('[data-sort-handle]')) return;
+                sd = { item, list, x0: e.clientX, y0: e.clientY, active: false };
               }, true);
-              window.addEventListener('pointermove', (e) => {
-                if (!pd) return;
-                if (!pd.active) {
-                  if (Math.hypot(e.clientX - pd.x0, e.clientY - pd.y0) < 6 || !pd.group) return;
-                  pd.active = true;
-                  pd.group.classList.add('project-lifted');
-                  document.documentElement.classList.add('dragging-project');
-                  pd.line = document.createElement('div');
-                  pd.line.className = 'project-drop-line';
-                  document.body.appendChild(pd.line);
-                  window.getSelection()?.removeAllRanges();
-                }
-                pd.group.style.transform = 'translateY(' + (e.clientY - pd.y0) + 'px)';
-                // Lands before the first project whose header is below the pointer.
-                const others = groups().filter(g => g !== pd.group);
-                pd.before = null;
-                for (const g of others) {
-                  const h = (g.querySelector('[data-drag-project]') || g).getBoundingClientRect();
-                  if (e.clientY < h.top + h.height / 2) { pd.before = g; break; }
-                }
-                const ref = pd.before || others[others.length - 1];
-                if (ref) {
-                  const r = ref.getBoundingClientRect();
-                  const y = pd.before ? r.top - 1 : r.bottom + 1;
-                  Object.assign(pd.line.style, { left: (r.left + 8) + 'px', width: Math.max(0, r.width - 16) + 'px', top: y + 'px' });
-                }
-              }, true);
-              const done = (cancel) => {
-                if (!pd) return;
-                const d = pd; pd = null;
-                if (!d.active) return;
-                d.line && d.line.remove();
-                document.documentElement.classList.remove('dragging-project');
-                d.group.classList.remove('project-lifted');
-                const all = groups();
-                const first = new Map(all.map(g => [g.getAttribute('data-project'), g.getBoundingClientRect().top]));
-                const keys = all.filter(g => g !== d.group).map(g => g.getAttribute('data-project'));
-                const at = d.before ? keys.indexOf(d.before.getAttribute('data-project')) : keys.length;
-                keys.splice(at < 0 ? keys.length : at, 0, d.key);
-                if (!cancel) dioxus.send({ t: 'project-order', order: keys });
-                // Once the sidebar shows the new order, each project slides
-                // from where it was into its place.
-                const want = cancel ? all.map(g => g.getAttribute('data-project')).join('|') : keys.join('|');
-                let tries = 0;
-                const flip = () => {
-                  const now = groups();
-                  if (now.map(g => g.getAttribute('data-project')).join('|') !== want && tries++ < 30) { requestAnimationFrame(flip); return; }
-                  d.group.style.transition = 'none';
-                  d.group.style.transform = '';
-                  for (const g of now) {
-                    const f = first.get(g.getAttribute('data-project'));
-                    if (f == null) continue;
-                    const dy = f - g.getBoundingClientRect().top;
-                    if (!dy) continue;
-                    g.style.transition = 'none';
-                    g.style.transform = 'translateY(' + dy + 'px)';
-                    g.getBoundingClientRect();
-                    g.style.transition = 'transform var(--t-3) var(--ease)';
-                    g.style.transform = '';
-                    g.addEventListener('transitionend', () => { g.style.transition = ''; }, { once: true });
-                  }
+              const lift = (e) => {
+                const { item, list } = sd;
+                const axis = list.getAttribute('data-sort-axis') === 'x' ? 'x' : 'y';
+                const items = itemsOf(list);
+                const from = items.indexOf(item);
+                if (from < 0 || items.length < 2) { sd = null; return false; }
+                const sc = scrollerOf(list);
+                const st0 = sc ? (axis === 'y' ? sc.scrollTop : sc.scrollLeft) : 0;
+                const rects = items.map((i) => i.getBoundingClientRect());
+                const start = (r) => (axis === 'y' ? r.top : r.left);
+                const size = (r) => (axis === 'y' ? r.height : r.width);
+                // What moving one place takes: the item and the space after it.
+                const me = rects[from];
+                const next = rects[from + 1], prev = rects[from - 1];
+                const space = next ? start(next) - (start(me) + size(me)) : prev ? start(me) - (start(prev) + size(prev)) : 0;
+                const step = size(me) + Math.max(0, space);
+                // The lifted copy: in a layer of its own, the item's look.
+                const g = item.cloneNode(true);
+                g.removeAttribute('data-sort-key');
+                g.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+                const cs = getComputedStyle(item);
+                let bg = cs.backgroundColor;
+                for (let n = item.parentElement; n && (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent'); n = n.parentElement) bg = getComputedStyle(n).backgroundColor;
+                g.classList.add('sort-lifted');
+                Object.assign(g.style, { position: 'fixed', left: me.left + 'px', top: me.top + 'px', width: me.width + 'px', height: me.height + 'px', margin: '0', boxSizing: 'border-box', background: bg, color: cs.color, font: cs.font, zIndex: '1000', pointerEvents: 'none' });
+                (document.querySelector('.lary-root') || document.body).appendChild(g);
+                item.classList.add('sort-hole');
+                document.documentElement.classList.add('sorting');
+                window.getSelection()?.removeAllRanges();
+                window.__larySorting = true;
+                Object.assign(sd, { active: true, axis, items, rects, from, to: from, step, ghost: g, sc, st0, start, size, gx: e.clientX - me.left, gy: e.clientY - me.top });
+                for (const i of items) i.style.transition = 'transform 160ms var(--ease, ease)';
+                return true;
+              };
+              // Where it would land: past each neighbour's middle, one place.
+              const place = () => {
+                const { axis, items, rects, from, ghost, sc, st0, start, size } = sd;
+                const g = ghost.getBoundingClientRect();
+                const scrolled = sc ? (axis === 'y' ? sc.scrollTop : sc.scrollLeft) - st0 : 0;
+                const mid = (axis === 'y' ? g.top + g.height / 2 : g.left + g.width / 2) + scrolled;
+                let to = from;
+                for (let i = from - 1; i >= 0; i--) if (mid < start(rects[i]) + size(rects[i]) / 2) to = i; else break;
+                for (let i = from + 1; i < items.length; i++) if (mid > start(rects[i]) + size(rects[i]) / 2) to = i; else break;
+                if (to === sd.to) return;
+                sd.to = to;
+                const t = (d) => (d ? (axis === 'y' ? `translateY(${d}px)` : `translateX(${d}px)`) : '');
+                items.forEach((it, i) => {
+                  if (i === from) {
+                    // The hole goes where it would land.
+                    let d = 0;
+                    if (to > from) for (let k = from + 1; k <= to; k++) d += size(rects[k]) + (start(rects[k]) - (start(rects[k - 1]) + size(rects[k - 1])));
+                    if (to < from) for (let k = to; k < from; k++) d -= size(rects[k]) + (start(rects[k + 1]) - (start(rects[k]) + size(rects[k])));
+                    it.style.transform = t(d);
+                  } else if (from < to && i > from && i <= to) it.style.transform = t(-sd.step);
+                  else if (to < from && i >= to && i < from) it.style.transform = t(sd.step);
+                  else it.style.transform = '';
+                });
+              };
+              // Near its scroller's edge, the list scrolls under it.
+              const edge = (x, y) => {
+                const { sc, axis } = sd;
+                if (!sc) return;
+                const r = sc.getBoundingClientRect();
+                const p = axis === 'y' ? y : x, lo = axis === 'y' ? r.top : r.left, hi = axis === 'y' ? r.bottom : r.right;
+                const v = p < lo + 36 ? -Math.ceil((lo + 36 - p) / 4) : p > hi - 36 ? Math.ceil((p - (hi - 36)) / 4) : 0;
+                if (!v) { sd.auto = 0; return; }
+                sd.auto = v;
+                if (sd.rolling) return;
+                sd.rolling = true;
+                const roll = () => {
+                  if (!sd || !sd.active || !sd.auto) { if (sd) sd.rolling = false; return; }
+                  if (axis === 'y') sc.scrollTop += sd.auto; else sc.scrollLeft += sd.auto;
+                  place();
+                  requestAnimationFrame(roll);
                 };
-                requestAnimationFrame(flip);
+                requestAnimationFrame(roll);
+              };
+              window.addEventListener('pointermove', (e) => {
+                if (!sd) return;
+                if (!sd.active) {
+                  if (Math.hypot(e.clientX - sd.x0, e.clientY - sd.y0) < 5) return;
+                  if (!lift(e)) return;
+                }
+                // A tab dragged well off its row leaves it: it becomes a
+                // chat (or page) dragged into the window.
+                const out = sd.axis === 'x' && sd.item.getAttribute('data-drag-session') && Math.abs(e.clientY - sd.y0) > 48;
+                if (out) { done(true, true); return; }
+                sd.ghost.style.transform = `translate(${e.clientX - sd.gx - sd.rects[sd.from].left}px, ${e.clientY - sd.gy - sd.rects[sd.from].top}px)`;
+                place();
+                edge(e.clientX, e.clientY);
+              }, true);
+              const done = (cancel, handoff) => {
+                if (!sd) return;
+                const d = sd; sd = null;
+                window.__larySorting = false;
+                if (!d.active) return;
+                document.documentElement.classList.remove('sorting');
+                const { items, from, ghost, list } = d;
+                const to = cancel ? from : d.to;
+                const keys = items.map((i) => i.getAttribute('data-sort-key'));
+                const order = keys.slice();
+                order.splice(to, 0, order.splice(from, 1)[0]);
+                const finish = () => {
+                  ghost.remove();
+                  for (const i of items) { i.style.transition = 'none'; i.style.transform = ''; }
+                  d.item.classList.remove('sort-hole');
+                  requestAnimationFrame(() => { for (const i of items) i.style.transition = ''; });
+                };
+                if (handoff) { finish(); return; }
+                // Settle into the gap (or back), then the list takes the order.
+                const hole = d.item.getBoundingClientRect();
+                ghost.style.transition = 'transform 160ms var(--ease, ease)';
+                ghost.style.transform = `translate(${hole.left - d.rects[from].left}px, ${hole.top - d.rects[from].top}px)`;
+                if (cancel || to === from) {
+                  for (const i of items) i.style.transform = '';
+                  setTimeout(finish, 170);
+                } else {
+                  setTimeout(() => {
+                    dioxus.send({ t: 'sort', kind: list.getAttribute('data-sort'), scope: list.getAttribute('data-sort-scope') || '', from, to, order });
+                    // Once the list shows the new order, nothing moves.
+                    let tries = 0;
+                    const wait = () => {
+                      const now = itemsOf(list).map((i) => i.getAttribute('data-sort-key')).filter((k) => k);
+                      if (now.join('\u0001') !== order.join('\u0001') && tries++ < 40) { requestAnimationFrame(wait); return; }
+                      finish();
+                    };
+                    requestAnimationFrame(wait);
+                  }, 170);
+                }
                 const swallow = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
                 window.addEventListener('click', swallow, { capture: true, once: true });
                 setTimeout(() => window.removeEventListener('click', swallow, true), 60);
@@ -1279,8 +1366,8 @@ pub fn Root() -> Element {
               window.addEventListener('pointerup', () => done(false), true);
               window.addEventListener('pointercancel', () => done(true), true);
               window.addEventListener('blur', () => done(true));
-              window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pd && pd.active) { e.stopPropagation(); done(true); } }, true);
-            })();
+              window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sd && sd.active) { e.stopPropagation(); done(true); } }, true);
+            }
             "#,
         );
         while let Ok(v) = ev.recv::<serde_json::Value>().await {
@@ -1516,6 +1603,36 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         Some("drag") => app.drag.set(v["id"].as_str().map(|s| s.to_string())),
         // Projects dragged into a new order; ones not shown keep their place
         // after them.
+        // A list dragged into a new order (see the sorting script).
+        Some("sort") => {
+            let (from, to) = (v["from"].as_u64().unwrap_or(0) as usize, v["to"].as_u64().unwrap_or(0) as usize);
+            let order: Vec<String> = v["order"].as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(String::from)).collect()).unwrap_or_default();
+            match v["kind"].as_str() {
+                Some("projects") if !order.is_empty() => {
+                    app.update_config(|c| {
+                        let rest: Vec<String> = c.settings.project_order.iter().filter(|k| !order.contains(k)).cloned().collect();
+                        c.settings.project_order = order.into_iter().chain(rest).collect();
+                    });
+                }
+                Some("panel-tabs") => {
+                    let mut ui = app.ui.write();
+                    if from < ui.right_tabs.len() && to < ui.right_tabs.len() {
+                        let t = ui.right_tabs.remove(from);
+                        ui.right_tabs.insert(to, t);
+                    }
+                }
+                Some("queue") => {
+                    if let Some(sid) = v["scope"].as_str().filter(|s| !s.is_empty()) {
+                        app.queue_move(sid, from, to);
+                    }
+                }
+                Some("browser-tabs") => {
+                    let ids: Vec<u64> = order.iter().filter_map(|k| k.parse().ok()).collect();
+                    crate::browser_host::reorder(&ids);
+                }
+                _ => {}
+            }
+        }
         Some("project-order") => {
             let shown: Vec<String> = v["order"].as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(String::from)).collect()).unwrap_or_default();
             if !shown.is_empty() {

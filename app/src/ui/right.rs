@@ -85,7 +85,7 @@ pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
         }
     };
     rsx! {
-                div { class: "rp-tabs", role: "tablist",
+                div { class: "rp-tabs", role: "tablist", "data-sort": "panel-tabs", "data-sort-axis": "x",
                     for t in tabs {
                         {
                             let (ticon, ttitle, _) = tab_meta(t.tab);
@@ -113,6 +113,7 @@ pub fn PanelTabs(id: String, #[props(default)] merged: bool) -> Element {
                                     key: "{ttitle}",
                                     class: "{cls}",
                                     role: "tab",
+                                    "data-sort-key": "{ttitle}",
                                     "data-drag-session": "{drag}",
                                     "data-drag-title": "{drag_title}",
                                     title: if t.preview { "{ttitle} · Preview — double-click to keep open" } else { "{ttitle}" },
@@ -801,14 +802,14 @@ fn BrowserTab() -> Element {
     let unlock = active.as_ref().filter(|t| t.locked && running && host::LOCK_HOVER() == Some(t.id)).map(|t| t.id);
     rsx! {
         if mine.len() > 1 {
-            div { class: "browser-tabs",
+            div { class: "browser-tabs", "data-sort": "browser-tabs", "data-sort-axis": "x",
                 for t in mine {
                     {
                         let on = Some(t.id) == st.active;
                         let label = tab_label(&t);
                         let class = if on { "browser-tab on" } else { "browser-tab" };
                         rsx! {
-                            div { key: "{t.id}", class: "{class}", title: "{t.url}",
+                            div { key: "{t.id}", class: "{class}", title: "{t.url}", "data-sort-key": "{t.id}",
                                 "data-drag-session": if host::is_blank(&t.url) { String::new() } else { format!("page:{}", t.id) },
                                 "data-drag-title": "{label}",
                                 "data-ctx": "tab",

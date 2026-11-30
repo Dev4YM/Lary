@@ -1062,6 +1062,15 @@ body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: non
 .agent-body.split .composer-wrap { padding-left: 16px; padding-right: 16px; }
 .agent-body { position: relative; }
 
+/* Dragging to reorder: the lifted item over everything, following the
+   pointer; its place a gap the others slide aside for. */
+.sort-lifted { border-radius: var(--r-md); box-shadow: 0 12px 28px -10px rgba(38, 37, 30, .28), 0 2px 6px rgba(38, 37, 30, .08); transition: none; will-change: transform; }
+.app[data-theme="dark"] .sort-lifted { box-shadow: 0 12px 28px -8px rgba(0, 0, 0, .6), 0 2px 6px rgba(0, 0, 0, .3); }
+.sort-hole { visibility: hidden; }
+html.sorting, html.sorting * { cursor: grabbing !important; user-select: none !important; }
+/* Nothing under it lights up while it's carried. */
+html.sorting body * { pointer-events: none !important; }
+
 /* Dragging a chat */
 .drag-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; max-width: 260px; height: 28px; padding: 0 12px; border-radius: var(--r-md); display: flex; align-items: center; font-size: var(--ui-sm); color: var(--fg); background: var(--card-2); box-shadow: var(--shadow-pop); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .96; }
 html.dragging-chat, html.dragging-chat * { cursor: grabbing !important; user-select: none !important; }
@@ -1717,11 +1726,6 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .agent-sub-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .agent-sub-row .cnt { font-size: var(--ui-xs); font-variant-numeric: tabular-nums; }
 .agent-sub .chat-row { padding-left: 16px; }
-.repo-group.project-lifted { position: relative; z-index: 6; border-radius: var(--r-md); background: var(--win); box-shadow: 0 8px 24px -10px rgba(0, 0, 0, .25);
-  opacity: .96; cursor: grabbing; }
-html.dragging-project, html.dragging-project * { cursor: grabbing !important; user-select: none !important; }
-.project-drop-line { position: fixed; height: 2px; border-radius: 2px; background: var(--blue); pointer-events: none; z-index: 400;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 18%, transparent); transition: top var(--t-1) ease; }
 .app.no-motion .collapse, .app.no-motion .repo-group, .app.no-motion .repo-row .ic-chev svg, .app.no-motion .agent-sub-row .chev svg { transition: none; }
 
 /* Button corners (Appearance → Layout). Balanced is the default look;
@@ -1959,8 +1963,6 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
   transition: background-color var(--t-1) ease, box-shadow var(--t-1) ease, opacity var(--t-1) ease; }
 .queue-row:hover { background: var(--hover); }
 .queue-row.editing { background: var(--selected); }
-.queue-row.dragging { opacity: .45; cursor: grabbing; }
-.queue-row.over { box-shadow: inset 0 2px 0 var(--accent-c, var(--blue)); }
 .queue-row .grip { color: var(--fg-4); opacity: 0; display: inline-flex; width: 12px; flex-shrink: 0; transition: opacity var(--t-1); }
 .queue-row:hover .grip { opacity: 1; }
 .queue-row .q-thumb { width: 22px; height: 22px; border-radius: var(--r-sm); object-fit: cover; flex-shrink: 0; border: 1px solid var(--border); }

@@ -78,6 +78,20 @@ impl State {
 
 pub static STATE: GlobalSignal<State> = Signal::global(State::default);
 
+/// A chat's tabs in the order they were dragged to (`ids`), in the places
+/// they had among every chat's tabs.
+pub fn reorder(ids: &[u64]) {
+    let mut st = STATE.write();
+    let slots: Vec<usize> = st.tabs.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect();
+    if slots.len() != ids.len() {
+        return;
+    }
+    let moved: Vec<Tab> = ids.iter().filter_map(|id| st.tabs.iter().find(|t| t.id == *id).cloned()).collect();
+    for (slot, t) in slots.into_iter().zip(moved) {
+        st.tabs[slot] = t;
+    }
+}
+
 /// Where DevTools shows: beside the page (on its right, left or below it),
 /// or in a window of its own. Picked in DevTools' own menu (⋮ → Dock side),
 /// as in Chrome.

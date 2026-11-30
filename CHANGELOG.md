@@ -5,6 +5,15 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.58 — 2026-11-30
+
+### New
+
+- Pictures a chat holds (an agent's screenshots, images) are files of their own in Lary's folder, the chat keeping where they are: chats stay small on disk and in memory (one of 226 MB is now 3.7 MB and opens in a quarter of a second), the window loads each picture from disk as it's shown, a chat saved before loses its pictures from its file the first time it's opened (they move, nothing is lost), pictures no chat refers to go when chats are deleted for good, and Storage lists them
+
+### Fixed
+
+- Split into widgets, closing the side panel gives the widgets the whole width again (its space stayed empty); the custom color swatches and a Settings row no longer keep a look they had before
 ## 0.1.57 — 2026-11-30
 
 ### Fixed

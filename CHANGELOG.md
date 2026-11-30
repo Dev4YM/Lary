@@ -5,6 +5,26 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.55 — 2026-11-30
+
+### New
+
+- The model picker shows a card beside it for the model you point at (or the one in use): its context, output, price and plan windows, the accounts it can run as, reasoning as a slider and its other options; favorites come first, and a rail of the harnesses follows the list as it scrolls
+- A browser tab is locked or unlocked, nothing else: an agent's tools lock and unlock it, and pointing at a locked page greys it a little with a round button that unlocks it; menus, tooltips and cards open over a page at once with the page live around them, tabs switch with no blink, and a page typed into a new tab shows at once
+
+### Look and feel
+
+- Merged with the chat, its tabs and the panel's are one row that scrolls as a whole: the project's name and each tab stay whole, and an edge with more tabs past it fades
+- The chats sidebar, the side panel and the rail no longer animate when drawn again (switching chats, back from Settings, opened or folded), and what's chosen in them changes at once
+- The model picker is one list of names, its harnesses in a panel of their own that shows beside it while the list scrolls, and its card opens on the right; reasoning is a bar in Lary's ink with living dither dots that settles on a soft spring
+- The model picker is smaller, the reasoning bar is still until a level is picked (then only the dots along the knob's way shift and settle), its knob sits in an even ring with the dots evenly inside the bar, and the card's account choice is a segmented row
+- The model card picks the account from a small searchable list under a plain name button, and the plan windows' percents keep one width so their bars line up
+
+### Fixed
+
+- A round that went on after a rest shows its time even when it took under a second
+- In a narrower window the chat takes the whole width (an empty strip stayed where the side rail was), and widening the window brings the sidebar back as it was
+- A Claude Code subagent given more to do after it finished runs again in its row and tab (it stayed "completed"), and the message to it names it; Codex's and Cursor's subagents show their work under the call that started them instead of in the chat, and Cursor's failures show as errors, not as its reply
 ## 0.1.54 — 2026-11-20
 
 ### New

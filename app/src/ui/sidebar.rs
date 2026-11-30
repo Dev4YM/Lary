@@ -329,6 +329,10 @@ pub fn Sidebar(#[props(default)] parked: bool) -> Element {
                     }
                 },
                 onscroll: move |e| {
+                    // A row's card stays with its row: gone once it scrolls.
+                    if SIDE_HOVER.peek().is_some() {
+                        *SIDE_HOVER.write() = None;
+                    }
                     scroll_gen += 1;
                     let (gen, y) = (*scroll_gen.peek(), e.data().scroll_top());
                     if *scrolled.peek() != (y > 0.0) {
@@ -736,6 +740,90 @@ fn DraftRow(s: SessionSummary, logo: bool) -> Element {
     }
 }
 
+/// The chat row pointed at (its id, and its top in the window): its card
+/// shows beside the sidebar.
+pub static SIDE_HOVER: GlobalSignal<Option<(String, f64)>> = Signal::global(|| None);
+
+/// A chat's card beside the sidebar, for the row pointed at: its harness and
+/// project, how long ago (or that it works, or waits for you), its title in
+/// full, where it runs, its model and its changes. After a moment's rest on
+/// a row; from row to row at once.
+#[component]
+pub fn SideCard() -> Element {
+    let app = use_app();
+    let mut shown = use_signal(|| None::<(String, f64)>);
+    let mut gen = use_signal(|| 0u64);
+    use_effect(move || {
+        let h = SIDE_HOVER.read().clone();
+        gen += 1;
+        let g = *gen.peek();
+        let wait = match (&h, shown.peek().is_some()) {
+            (None, _) => 140,
+            (Some(_), true) => 0,
+            (Some(_), false) => 480,
+        };
+        if wait == 0 {
+            shown.set(h);
+            return;
+        }
+        spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            if *gen.peek() == g {
+                shown.set(h);
+            }
+        });
+    });
+    let Some((id, top)) = shown() else { return rsx! {} };
+    let Some(s) = app.sessions.read().iter().find(|s| s.id == id).cloned() else { return rsx! {} };
+    let asking = app.permissions.read().get(&s.id).is_some_and(|v| !v.is_empty());
+    let working = app.is_active(&s.id);
+    let issue = app.ui.read().chat_issues.get(&s.id).cloned();
+    let project = match s.workspace.as_ref() {
+        Some(w) if !w.name.is_empty() => w.name.clone(),
+        Some(w) => w.path.clone(),
+        None => app.config.read().home_project().name,
+    };
+    let (env_icon, env) = match s.environment.as_str() {
+        "Worktree" => (
+            I::Layers,
+            s.worktree_path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| format!("Worktree · {}", n.to_string_lossy())).unwrap_or_else(|| "Worktree".into()),
+        ),
+        "SSH" => (I::Server, "SSH".to_string()),
+        _ => (I::Laptop, "This PC".to_string()),
+    };
+    let model = s.model.as_deref().filter(|m| !m.is_empty()).map(|m| crate::agent_models::short_name(&app, &s.agent, m));
+    let (state_cls, state) = if asking {
+        ("sc-state ask", "Waiting for you".to_string())
+    } else if working {
+        ("sc-state run", "Working".to_string())
+    } else {
+        ("sc-state", crate::state::rel_time(s.updated_at))
+    };
+    rsx! {
+        // Level with its row, kept inside the window.
+        div { class: "side-card", style: "top: min({top}px, calc(100vh - 160px));", role: "tooltip",
+            div { class: "sc-head",
+                span { class: "sc-lg", AgentGlyph { kind: s.agent.clone() } }
+                span { class: "sc-proj", "{s.agent.display_name()}" span { class: "sep", "·" } "{project}" }
+                span { class: "{state_cls}", "{state}" }
+            }
+            div { class: "sc-title", dir: "auto", "{s.title}" }
+            div { class: "sc-meta",
+                span { Icon { i: env_icon, size: 12 } "{env}" }
+                if let Some(m) = model {
+                    span { Icon { i: I::Cpu, size: 12 } "{m}" }
+                }
+                if s.files_changed > 0 {
+                    span { class: "sc-diff", span { class: "add", "+{s.added}" } span { class: "del", "−{s.removed}" } }
+                }
+            }
+            if let Some(why) = issue {
+                div { class: "sc-issue", Icon { i: I::Alert, size: 12 } span { "Couldn't open it: {why}" } }
+            }
+        }
+    }
+}
+
 #[component]
 fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list")] place: &'static str) -> Element {
     if s.id == DRAFT_ID {
@@ -766,13 +854,8 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
     }
     let time = rel_time(s.updated_at);
     let (id4, id5) = (s.id.clone(), s.id.clone());
-    // It couldn't be opened: why, on a mark beside its title.
+    // It couldn't be opened: a mark beside its title (why: in its card).
     let issue = app.ui.read().chat_issues.get(&s.id).cloned();
-    // Which agent, and the title in full (the row may cut it short).
-    let tip = match &issue {
-        Some(why) => format!("{} · {}\nCouldn't open it: {why}", s.agent.display_name(), s.title),
-        None => format!("{} · {}", s.agent.display_name(), s.title),
-    };
     // Its name edited in place (Rename, or F2 on the row): Enter keeps it,
     // Escape leaves it as it was, clicking away keeps it.
     // A pinned chat is listed twice: only the row it was asked in edits (two
@@ -807,8 +890,16 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
             class: "{cls}",
             role: "button",
             tabindex: "0",
-            title: "{tip}",
             "data-ctx": "session",
+            // Pointed at: its card beside the sidebar (see `SideCard`).
+            onmouseenter: {
+                let id = s.id.clone();
+                move |e: MouseEvent| {
+                    let top = e.client_coordinates().y - e.element_coordinates().y;
+                    *SIDE_HOVER.write() = Some((id.clone(), top));
+                }
+            },
+            onmouseleave: move |_| *SIDE_HOVER.write() = None,
             "data-place": "{place}",
             "data-drag-session": "{s.id}",
             "data-drag-title": "{s.title}",
@@ -823,6 +914,7 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
             },
             // Click: show it. Ctrl / middle click: side by side.
             onclick: move |e| {
+                *SIDE_HOVER.write() = None;
                 if renaming {
                     return;
                 }
@@ -841,6 +933,7 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
             },
             oncontextmenu: move |e| {
                 e.prevent_default();
+                *SIDE_HOVER.write() = None;
                 let c = e.client_coordinates();
                 app.ui.write().ctx = Some(CtxMenu { session_id: id2.clone(), x: c.x, y: c.y, place });
             },
@@ -850,9 +943,6 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
                 } else if s.icon.is_some() || s.color.is_some() {
                     // Its own look (from its Edit dialog).
                     super::projects::ProjectMark { icon: s.icon.clone(), color: s.color.clone(), size: 14, fallback: Some("message-square") }
-                    if s.unread || asking { span { class: "unread-dot" } }
-                } else if logo {
-                    AgentGlyph { kind: s.agent.clone() }
                     if s.unread || asking { span { class: "unread-dot" } }
                 } else {
                     span { class: "pt" }
@@ -883,6 +973,10 @@ fn ChatRow(s: SessionSummary, ctx: SideCtx, logo: bool, #[props(default = "list"
             if issue.is_some() {
                 span { class: "row-issue", Icon { i: I::Alert, size: 12 } }
             }
+            // Its harness, just before the time: the title takes the room
+            // first, the icon giving way from its left edge (gone, then, but
+            // in the card).
+            span { class: "hx", AgentGlyph { kind: s.agent.clone() } }
             span { class: "tm", "{time}" }
             div { class: "more",
                 button { class: "icon-btn sm", title: if s.pinned { "Unpin" } else { "Pin" },

@@ -1372,6 +1372,7 @@ pub fn Root() -> Element {
             ContextMenu {}
             TabMenu {}
             GlobalMenu {}
+            sidebar::SideCard {}
             Toasts {}
             boot::Boot {}
             if let Some(src) = lightbox {

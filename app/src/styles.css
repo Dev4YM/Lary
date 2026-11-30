@@ -682,6 +682,35 @@ select.input { cursor: pointer; padding-right: 4px; }
 .chat-row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .chat-row.unread .t { font-weight: 500; }
 .chat-row .tm { font-size: var(--ui-sm); color: var(--fg-3); flex-shrink: 0; }
+/* The title as long as it is; the harness icon after it, at the right just
+   before the time, giving way first when room runs out: cut from its left
+   edge, faded there, then gone (the chat's card still names it). */
+.chat-row > .t { flex: 0 1 auto; }
+.chat-row .hx { margin-left: auto; margin-right: -4px; flex: 0 1000 20px; min-width: 0; height: 16px; display: flex; align-items: center; justify-content: flex-end; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 6px); mask-image: linear-gradient(to right, transparent, #000 6px); }
+.chat-row .hx > * { flex-shrink: 0; }
+.chat-row .hx svg, .chat-row .hx img { width: 14px; height: 14px; }
+/* A chat's card beside the sidebar, for the row pointed at. */
+.side-card { position: fixed; left: calc(var(--sidebar-w, 260px) + 10px); z-index: 300; width: 300px; padding: 10px 12px 11px; border-radius: var(--r-lg); pointer-events: none;
+  background: var(--menu-bg, var(--card)); border: 1px solid var(--border); box-shadow: var(--shadow-pop); animation: side-card-in var(--t-2) var(--ease); }
+@keyframes side-card-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
+.side-card .sc-head { display: flex; align-items: center; gap: 7px; font-size: var(--ui-xs); color: var(--fg-3); }
+.side-card .sc-lg { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; }
+.side-card .sc-lg svg, .side-card .sc-lg img { width: 14px; height: 14px; }
+.side-card .sc-proj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-card .sc-proj .sep { margin: 0 5px; color: var(--fg-4); }
+.side-card .sc-state { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.side-card .sc-state.run { color: var(--accent-c, var(--blue)); }
+.side-card .sc-state.ask { color: var(--amber); }
+.side-card .sc-title { margin-top: 6px; font-size: var(--ui-md); font-weight: 500; color: var(--fg); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.side-card .sc-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: var(--ui-xs); color: var(--fg-2); }
+.side-card .sc-meta > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.side-card .sc-meta svg { color: var(--fg-3); flex-shrink: 0; }
+.side-card .sc-diff { gap: 4px !important; font-variant-numeric: tabular-nums; }
+.side-card .sc-diff .add { color: var(--green); }
+.side-card .sc-diff .del { color: var(--red); }
+.side-card .sc-issue { display: flex; gap: 6px; align-items: flex-start; margin-top: 8px; font-size: var(--ui-xs); color: var(--red); line-height: 1.4; }
+.side-card .sc-issue svg { flex-shrink: 0; margin-top: 1px; }
 .chat-row .lg { display: flex; flex-shrink: 0; }
 .chat-row .more { position: absolute; right: 6px; display: none; }
 .chat-row:hover .more { display: flex; }

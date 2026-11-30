@@ -210,7 +210,9 @@ if (-not $SkipBuild) {
     . "$PSScriptRoot/ninja.ps1"
     & cargo build --release --locked -p lary-app
     if ($LASTEXITCODE -ne 0) { Fail 'the release build failed (the commit and tag are local; remove them with: git tag -d ' + $tag + '; git reset --hard HEAD~1)' }
-    $exe = 'target/release/lary-desktop.exe'
+    # Where cargo built it: CARGO_TARGET_DIR when set, else target/.
+    $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+    $exe = Join-Path $targetDir 'release/lary-desktop.exe'
     $reported = (& $exe --version | Out-String).Trim()
     if (-not $reported.StartsWith("Lary $next ")) { Fail "the built program says '$reported', not Lary $next" }
     New-Item -ItemType Directory -Force $dist | Out-Null

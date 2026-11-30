@@ -93,17 +93,21 @@ prints the environment to start Lary with. Everything in it is invented.
 
 ## Screenshots
 
-The README's hero image comes from the demo home:
+The README's hero image comes from the demo home, in two halves: the light
+theme's new agent screen above a curved line and the dark theme in a chat
+below it.
 
-1. `python scripts/demo/make_demo.py`, then start Lary with the printed
-   environment.
+1. `python scripts/demo/make_demo.py --home-bg <picture>`, then start Lary
+   with the printed environment (the picture goes behind the new agent
+   screen, drawn with the dither effect).
 2. Send a prompt mentioning "idempotent" in **Make Stripe webhooks
    idempotent** and one mentioning "server components" in **Move dashboard
    charts to server components**; the demo agent streams a turn for each.
-3. Capture the window at 1920 × 1200 (2× scale) with the Changes panel
-   open.
-4. `python scripts/demo/compose_hero.py shot.png docs/assets/hero.jpg`
-   sets it on the backdrop.
+3. Capture the window at 1920 × 1200 (2× scale) twice: in the dark theme
+   on **Make Stripe webhooks idempotent** (`dark.png`), and in the light
+   theme on **New Agent** with a prompt typed (`light.png`).
+4. `python scripts/demo/compose_hero.py dark.png docs/assets/hero.jpg --over light.png`
+   joins them along the curve and sets the window on the backdrop.
 
 ## Tests
 

@@ -9,6 +9,7 @@ Lary against the result with the environment this script prints:
 
     python scripts/demo/make_demo.py            # → %TEMP%/lary-demo
     python scripts/demo/make_demo.py --out D:/demo --force
+    python scripts/demo/make_demo.py --home-bg sky.jpg   # a picture behind the new agent screen
 
 Every name, address and number in it is invented.
 """
@@ -444,9 +445,18 @@ def chats(p, demo_login, account):
 
 # ------------------------------------------------------------------ home
 
-def home(out, p, agent_cmd, demo_login, account):
+def home(out, p, agent_cmd, demo_login, account, home_bg=None):
     root = os.path.join(out, "home")
     os.makedirs(os.path.join(root, "sessions"))
+    # A picture behind the new agent screen, drawn as dots (Settings →
+    # Appearance → Home Background), as Lary keeps one: a copy in its folder.
+    background = {}
+    if home_bg:
+        picture = os.path.join(root, "wallpapers", "home" + os.path.splitext(home_bg)[1].lower())
+        os.makedirs(os.path.dirname(picture))
+        shutil.copyfile(home_bg, picture)
+        background = {"home_bg": {"image": picture, "effect": "dither", "brightness": 169, "blur": 0, "image_opacity": 100,
+                                  "fade": 100, "overlay": 0, "composer_blur": 0}}
     for c in chats(p, demo_login, account):
         write(os.path.join(root, "sessions", f"{c.id}.lsf.jsonl"), c.lines())
     workspaces = [{"id": str(uuid.uuid4()), "name": os.path.basename(path), "path": path, "added_at": ts(ago(60 * 24 * 30))} for path in p.values()]
@@ -457,6 +467,7 @@ def home(out, p, agent_cmd, demo_login, account):
             "notify_on_finish": False, "completion_sound": False, "tray_icon": False, "show_tips": False,
             "restore_window": False, "updates": "off", "auto_update": False, "default_agent": "claude-code", "chat_width": 760,
             "sidebar_opened": list(p.values()),
+            **background,
         },
         "agents": [{"kind": "claude-code", "enabled": True, "binary": agent_cmd, "import": False}]
                   + [{"kind": k, "enabled": True, "import": False} for k in ("codex", "cursor", "opencode", "gemini", "hermes", "droid", "pi")],
@@ -473,6 +484,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "lary-demo"))
     ap.add_argument("--force", action="store_true", help="replace an existing demo folder")
+    ap.add_argument("--home-bg", metavar="PICTURE", help="a picture for behind the new agent screen, drawn with the dither effect")
     args = ap.parse_args()
     out = os.path.abspath(args.out)
     if os.path.exists(out):
@@ -493,7 +505,7 @@ def main():
         agent_cmd = os.path.join(out, "agent", "claude")
         write(agent_cmd, f'#!/bin/sh\nexec "{sys.executable}" "{agent}" "$@"\n')
         os.chmod(agent_cmd, 0o755)
-    root = home(out, p, agent_cmd, demo_login, "acc-demo-claude")
+    root = home(out, p, agent_cmd, demo_login, "acc-demo-claude", args.home_bg)
 
     print(f"Demo home: {root}")
     print("Run Lary against it (PowerShell):")

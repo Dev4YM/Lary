@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Sets a screenshot on the README's backdrop: ink black lit by warm
 bone-white light (the logo's colors), with bloom, vignette and film grain,
-the window framed with rounded corners and a soft shadow.
+the window framed with rounded corners and a soft shadow. With --over, the
+window is two shots of it divided by a curved line: the first below the
+curve, the other above it.
 
     python scripts/demo/compose_hero.py shot.png docs/assets/hero.jpg
+    python scripts/demo/compose_hero.py dark-chat.png docs/assets/hero.jpg --over light-home.png
 
 Needs Pillow and NumPy (`pip install pillow numpy`).
 """
@@ -80,14 +83,64 @@ def backdrop(w, h, seed=1, grain=0.075):
     return Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
 
 
+# The line between the two halves of a split window, through these points
+# (fractions of the window, left to right): low and level under the home
+# screen's composer, then rising gently to the right edge.
+CURVE = ((0.0, 0.468), (0.156, 0.506), (0.305, 0.569), (0.52, 0.575), (0.708, 0.569), (0.86, 0.50), (1.0, 0.39))
+
+
+def smooth(points, n=4000):
+    """A Catmull-Rom curve through `points` ((x, y), left to right)."""
+    p = np.array(points, np.float64)
+    p = np.vstack([2 * p[0] - p[1], p, 2 * p[-1] - p[-2]])
+    out = []
+    for i in range(1, len(p) - 2):
+        t = np.linspace(0, 1, n // (len(p) - 3), endpoint=False)[:, None]
+        a, b, c, d = p[i - 1], p[i], p[i + 1], p[i + 2]
+        out.append(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t ** 2 + (3 * b - a - 3 * c + d) * t ** 3))
+    out.append(p[-2][None, :])
+    return np.vstack(out)
+
+
+def split(under_path, over_path, curve=CURVE):
+    """One window made of two shots of it at the same size: `over` above the
+    curve, `under` below it, with a light line along the curve and a soft
+    shadow either side of it."""
+    under = np.asarray(Image.open(under_path).convert("RGB"), np.float32) / 255
+    h, w = under.shape[:2]
+    over = np.asarray(Image.open(over_path).convert("RGB").resize((w, h), Image.LANCZOS), np.float32) / 255
+    # The curve's height at every column, and its slope (for distances).
+    c = smooth([(x * w, y * h) for x, y in curve])
+    cols = np.arange(w, dtype=np.float32) + 0.5
+    cy = np.interp(cols, c[:, 0], c[:, 1])
+    slope = np.gradient(cy)
+    rows = np.arange(h, dtype=np.float32)[:, None] + 0.5
+    # Signed distance from the curve, in pixels (positive below it).
+    d = (rows - cy[None, :]) / np.sqrt(1 + slope[None, :] ** 2)
+    mix = np.clip(0.5 + d, 0, 1)[..., None]
+    out = over * (1 - mix) + under * mix
+    # The line: a few pixels wide at this size, bone-white, with a soft
+    # shadow so it reads on the light half as well as the dark one.
+    width = max(2.0, w / 640)
+    shadow = np.exp(-(d / (width * 3.2)) ** 2)[..., None] * 0.28
+    out = out * (1 - shadow)
+    line = np.clip(width / 2 + 0.5 - np.abs(d), 0, 1)[..., None]
+    out = out * (1 - line) + unit_rgb("#f4f0e6") * line
+    return Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
+
+
+def unit_rgb(hex_color):
+    return np.array([int(hex_color[i:i + 2], 16) for i in (1, 3, 5)], np.float32) / 255.0
+
+
 def rounded(size, radius):
     mask = Image.new("L", size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius, fill=255)
     return mask
 
 
-def compose(shot_path, out_path, width, seed):
-    shot = Image.open(shot_path).convert("RGB")
+def compose(shot, out_path, width, seed):
+    shot = shot.convert("RGB")
     # The window fills most of the frame; a thin band of backdrop frames it.
     win_w = int(width * 0.92)
     win_h = round(shot.height * win_w / shot.width)
@@ -121,10 +174,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("shot")
     ap.add_argument("out")
+    ap.add_argument("--over", metavar="SHOT", help="a second shot of the same window, shown above the curve (the first is below it)")
     ap.add_argument("--width", type=int, default=3200)
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
-    print(compose(args.shot, args.out, args.width, args.seed))
+    shot = split(args.shot, args.over) if args.over else Image.open(args.shot)
+    print(compose(shot, args.out, args.width, args.seed))
 
 
 if __name__ == "__main__":

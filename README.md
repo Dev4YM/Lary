@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero.jpg" alt="Lary with two agents running: a chat streaming edits, a subagent and a test run, with the project's git changes beside it">
+  <img src="docs/assets/hero.jpg" alt="Lary in two halves: above, the light theme's new agent screen, a prompt ready over a dithered sky; below, the dark theme in a chat where an agent is at work, with edits, a subagent, a test run and the chat's status beside it">
 </p>
 
 ## What it is

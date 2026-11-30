@@ -519,7 +519,9 @@ fn ChangesTab(id: String, cwd: Option<String>) -> Element {
                         key: "{f.path}",
                         cwd: cwd.clone(),
                         file: f.clone(),
-                        start_open: files.len() <= 12 || reveal.as_deref().map(|r| r.replace('\\', "/").ends_with(&f.path)).unwrap_or(false),
+                        // Open by itself only when it's small (a few files,
+                        // a few hundred lines), or the one asked for.
+                        start_open: (files.len() <= 12 && f.added + f.removed <= 600) || reveal.as_deref().map(|r| r.replace('\\', "/").ends_with(&f.path)).unwrap_or(false),
                         on_change: move |_| nonce += 1,
                     }
                 }
@@ -689,17 +691,25 @@ fn GitFile(cwd: String, file: FileStatus, start_open: bool, on_change: EventHand
 
 #[component]
 fn AgentDiffList(diffs: Vec<FileDiff>) -> Element {
+    // Open by themselves only when they're few and small.
+    let few = diffs.len() <= 12;
     rsx! {
         for d in diffs {
-            AgentDiff { key: "{d.path}", d: d.clone() }
+            AgentDiff { key: "{d.path}", start_open: few && d.added + d.removed <= 600, d: d.clone() }
         }
     }
 }
 
 #[component]
-fn AgentDiff(d: FileDiff) -> Element {
-    let mut open = use_signal(|| true);
-    let unified = d.unified.clone().unwrap_or_else(|| synth_unified(d.old_text.as_deref().unwrap_or(""), d.new_text.as_deref().unwrap_or("")));
+fn AgentDiff(d: FileDiff, start_open: bool) -> Element {
+    let mut open = use_signal(|| start_open);
+    // Worked out once it's open, once for each version of the edit.
+    let unified = use_memo(use_reactive!(|d| {
+        if !open() {
+            return None;
+        }
+        Some(d.unified.clone().unwrap_or_else(|| synth_unified(d.old_text.as_deref().unwrap_or(""), d.new_text.as_deref().unwrap_or(""))))
+    }));
     rsx! {
         div { class: "diff-file",
             div { class: "diff-file-head", onclick: move |_| open.toggle(),
@@ -715,7 +725,7 @@ fn AgentDiff(d: FileDiff) -> Element {
                     span { class: "del", style: "font-size: var(--ui-xs);", "-{d.removed}" }
                 }
             }
-            if open() {
+            if let Some(unified) = unified() {
                 DiffView { unified }
             }
         }
@@ -754,8 +764,14 @@ pub fn DiffView(unified: String) -> Element {
             new_ln += 1;
         }
     }
-    let truncated = rows.len() > 3000;
-    rows.truncate(3000);
+    // A long diff draws its first lines; the rest on asking (thousands of
+    // lines drawn at once slow the whole window).
+    let mut all = use_signal(|| false);
+    let total = rows.len();
+    let truncated = total > 3000;
+    let limit = if all() { 3000 } else { 300 };
+    let more = total.min(3000).saturating_sub(limit);
+    rows.truncate(limit);
     rsx! {
         div { class: "diff-body",
             // As wide as the longest line: every line's color reaches the end
@@ -768,7 +784,11 @@ pub fn DiffView(unified: String) -> Element {
                     }
                 }
             }
-            if truncated {
+            if more > 0 {
+                button { class: "load-earlier diff-more", onclick: move |e| { e.stop_propagation(); all.set(true); },
+                    "Show {more} more lines"
+                }
+            } else if truncated && all() {
                 div { class: "faint", style: "padding: 6px 16px;", "Diff truncated" }
             }
         }

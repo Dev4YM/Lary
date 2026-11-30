@@ -2016,6 +2016,11 @@ fn Main() -> Element {
         View::Subagent { session, tool } => Some((session.clone(), Some(tool.clone()))),
         _ => None,
     };
+    let view_key = match &chat {
+        Some((id, _)) if app.panes.read().as_ref().is_some_and(|p| p.count() > 1 && p.has(id)) => "panes".to_string(),
+        Some((id, _)) => id.clone(),
+        None => String::new(),
+    };
     // A chat being opened: what's shown now greys while it loads.
     let opening = app.ui.read().opening.is_some();
     rsx! {
@@ -2025,7 +2030,10 @@ fn Main() -> Element {
             }
             InterruptedBanner {}
             if let Some((id, sub)) = chat {
-                chat::AgentView { key: "{id}", id, sub }
+                // Split into widgets, the chats on screen stay as they are
+                // while focus moves between them (one key for the split);
+                // otherwise each chat is its own.
+                chat::AgentView { key: "{view_key}", id, sub }
             } else {
                 match view {
                     View::Home => rsx! { home::Home {} },

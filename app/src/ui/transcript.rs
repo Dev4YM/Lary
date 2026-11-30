@@ -560,10 +560,97 @@ fn build_turn(msgs: &[Message]) -> Turn {
             Role::User if t.user.is_none() => t.user = Some(m.clone()),
             Role::System if t.replies.is_empty() => t.system.push(m.clone()),
             Role::System => t.after.push(m.clone()),
-            _ => t.replies.push(m.clone()),
+            _ => t.replies.push(lite(m)),
         }
     }
     t
+}
+
+/// How much of a subagent's words a card here keeps (its tab has them all).
+const SUB_KEEP: usize = 2000;
+
+fn cut(s: &str) -> String {
+    if s.len() <= SUB_KEEP {
+        return s.to_string();
+    }
+    let mut e = SUB_KEEP;
+    while !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    format!("{}…", &s[..e])
+}
+
+/// A reply as the chat draws it. A subagent's own transcript inside one of
+/// its calls comes along light (its pictures left out, its long words cut):
+/// here only its card shows it, and its tab reads it from the chat in full.
+/// Drawing a chat then never copies what its subagents made (a subagent's
+/// screenshots can be hundreds of MB).
+fn lite(m: &Message) -> Message {
+    Message {
+        id: m.id.clone(),
+        parent_id: m.parent_id.clone(),
+        role: m.role,
+        created_at: m.created_at,
+        agent: m.agent.clone(),
+        model: m.model.clone(),
+        parts: m.parts.iter().map(|p| match p {
+            Part::Tool(t) if !t.subagent.is_empty() => Part::Tool(tool_lite(t, false)),
+            p => p.clone(),
+        }).collect(),
+        usage: m.usage.clone(),
+        sidechain: m.sidechain,
+        native_id: m.native_id.clone(),
+    }
+}
+
+/// `t` with its subagent's transcript light; inside one (`inner`), its own
+/// pictures, files' text and long words left out too.
+fn tool_lite(t: &ToolCall, inner: bool) -> ToolCall {
+    ToolCall {
+        id: t.id.clone(),
+        name: t.name.clone(),
+        kind: t.kind,
+        title: t.title.clone(),
+        input: t.input.clone(),
+        status: t.status,
+        output: if inner { t.output.as_deref().map(cut) } else { t.output.clone() },
+        is_error: t.is_error,
+        locations: t.locations.clone(),
+        diffs: if inner {
+            t.diffs.iter().map(|d| FileDiff { path: d.path.clone(), old_text: None, new_text: None, unified: None, added: d.added, removed: d.removed }).collect()
+        } else {
+            t.diffs.clone()
+        },
+        duration_ms: t.duration_ms,
+        started_at: t.started_at,
+        subagent: t.subagent.iter().map(sub_lite).collect(),
+        background: t.background,
+        agent_name: t.agent_name.clone(),
+        images: if inner { Vec::new() } else { t.images.clone() },
+        task_id: t.task_id.clone(),
+    }
+}
+
+fn sub_lite(m: &Message) -> Message {
+    Message {
+        id: m.id.clone(),
+        parent_id: m.parent_id.clone(),
+        role: m.role,
+        created_at: m.created_at,
+        agent: m.agent.clone(),
+        model: m.model.clone(),
+        parts: m.parts.iter().filter_map(|p| match p {
+            Part::Text { text } => Some(Part::Text { text: cut(text) }),
+            Part::Reasoning { text, duration_ms } => Some(Part::Reasoning { text: cut(text), duration_ms: *duration_ms }),
+            Part::Tool(t) => Some(Part::Tool(tool_lite(t, true))),
+            Part::Image { .. } => None,
+            Part::File { path, mime, .. } => Some(Part::File { path: path.clone(), mime: mime.clone(), text: None }),
+            p => Some(p.clone()),
+        }).collect(),
+        usage: m.usage.clone(),
+        sidechain: m.sidechain,
+        native_id: m.native_id.clone(),
+    }
 }
 
 fn worked_for(secs: i64) -> String {
@@ -1904,6 +1991,9 @@ fn ToolView(session_id: String, tool: ToolCall) -> Element {
 /// card's), the older ones fading out at its top.
 const TAIL_ROWS: usize = 6;
 
+/// Lines a closed preview draws: the five in sight and a few under its fade.
+const CLOSED_ROWS: usize = 8;
+
 thread_local! {
     /// The most lines each live preview (a tool call's diff) has had: past a
     /// few, it's a window of one height until the edit is done, however its
@@ -1918,7 +2008,10 @@ fn EditCard(diff: FileDiff, running: bool, live_id: String) -> Element {
     let mut app = use_app();
     let mut open = use_signal(|| false);
     let name = std::path::Path::new(&diff.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(diff.path.clone());
-    let mut lines = preview_lines(&diff);
+    // Its lines, worked out once for each version of the edit (not again
+    // each time the card is drawn).
+    let all = use_memo(use_reactive!(|diff| preview_lines(&diff)));
+    let n_all = all.read().len();
     // While it is being written and past three lines, the newest lines in a
     // window that doesn't change size as they arrive.
     let tail = running
@@ -1926,20 +2019,32 @@ fn EditCard(diff: FileDiff, running: bool, live_id: String) -> Element {
         && LIVE_PEAK.with(|m| {
             let mut m = m.borrow_mut();
             let peak = m.entry(live_id.clone()).or_insert(0);
-            *peak = (*peak).max(lines.len());
+            *peak = (*peak).max(n_all);
             *peak > 3
         });
-    if tail && lines.len() > TAIL_ROWS {
-        lines.drain(..lines.len() - TAIL_ROWS);
-    }
+    // Only the lines it shows are drawn: closed, the few in sight (a long
+    // edit's hundreds wait until it's opened). Colored by the file's
+    // language, the lines read as one piece so strings and comments that
+    // span lines stay right; once for each version, open or closed.
+    let name_c = name.clone();
+    let shown = use_memo(use_reactive!(|tail, name_c| {
+        let all = all.read();
+        let lines: Vec<(&'static str, String)> = if tail {
+            all[all.len().saturating_sub(TAIL_ROWS)..].to_vec()
+        } else if open() {
+            all.clone()
+        } else {
+            all.iter().take(CLOSED_ROWS).cloned().collect()
+        };
+        let code: String = lines.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
+        let colored: Vec<Option<String>> = match crate::highlight::highlight_lines(&code, Some(&name_c)) {
+            Some(h) if h.len() == lines.len() => h.into_iter().map(Some).collect(),
+            _ => vec![None; lines.len()],
+        };
+        lines.into_iter().zip(colored).collect::<Vec<_>>()
+    }));
+    let lines = shown.read().clone();
     let path = diff.path.clone();
-    // Colored by the file's language (the lines are read as one piece so
-    // strings and comments that span lines stay right).
-    let code: String = lines.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-    let colored: Vec<Option<String>> = match crate::highlight::highlight_lines(&code, Some(&name)) {
-        Some(h) if h.len() == lines.len() => h.into_iter().map(Some).collect(),
-        _ => vec![None; lines.len()],
-    };
     rsx! {
         div { class: if running { "tool-card live" } else { "tool-card" },
             div { class: "tool-card-head", title: "{diff.path}", "data-path": "{diff.path}",
@@ -1956,9 +2061,9 @@ fn EditCard(diff: FileDiff, running: bool, live_id: String) -> Element {
                     if diff.removed > 0 { span { class: "del cnt", style: "--n: {diff.removed};", "aria-label": "-{diff.removed}" } }
                 }
             }
-            if !lines.is_empty() || tail {
+            if n_all > 0 || tail {
                 div { class: if open() { "preview open" } else if tail { "preview tail" } else { "preview" }, onclick: move |_| open.toggle(),
-                    for (i, ((k, t), html)) in lines.into_iter().zip(colored).enumerate() {
+                    for (i, ((k, t), html)) in lines.into_iter().enumerate() {
                         if let Some(h) = html {
                             div { key: "{i}", class: "pv-line {k}", dangerous_inner_html: "{h}" }
                         } else {
@@ -2109,6 +2214,42 @@ pub fn human_count(n: u64) -> String {
 mod tests {
     use lary_core::{ToolCall, ToolKind};
     use serde_json::json;
+
+    /// What drawing a big chat's newest turn costs each time it's written
+    /// to: `LARY_STRESS_SESSION=<file.lsf.jsonl> cargo test -- --ignored
+    /// newest_turn_cost --nocapture`.
+    #[test]
+    #[ignore]
+    fn newest_turn_cost() {
+        let Ok(path) = std::env::var("LARY_STRESS_SESSION") else { return };
+        let t0 = std::time::Instant::now();
+        let s = lary_core::Session::from_jsonl(&std::fs::read_to_string(path).unwrap()).unwrap();
+        println!("load {:?}, {} messages", t0.elapsed(), s.messages.len());
+        let spans = super::turn_spans(&s.messages);
+        let last = spans.last().unwrap();
+        let msgs = &s.messages[last.start..last.end];
+        let n = 20;
+        let t1 = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(super::turn_fp(msgs, None));
+        }
+        println!("fingerprint {:?} each", t1.elapsed() / n);
+        let t2 = std::time::Instant::now();
+        let mut a = super::build_turn(msgs);
+        for _ in 1..n {
+            a = std::hint::black_box(super::build_turn(msgs));
+        }
+        println!("build_turn {:?} each ({} replies, {} parts)", t2.elapsed() / n, a.replies.len(), a.replies.iter().map(|m| m.parts.len()).sum::<usize>());
+        let b = super::build_turn(msgs);
+        let t3 = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(a.replies == b.replies);
+        }
+        println!("compare {:?} each", t3.elapsed() / n);
+        let full: usize = msgs.iter().map(|m| serde_json::to_string(m).map(|x| x.len()).unwrap_or(0)).sum();
+        let lite: usize = a.replies.iter().map(|m| serde_json::to_string(m).map(|x| x.len()).unwrap_or(0)).sum();
+        println!("turn {:.1} MB as stored, {:.1} MB as drawn", full as f64 / 1e6, lite as f64 / 1e6);
+    }
 
     fn call(name: &str, kind: ToolKind, input: serde_json::Value) -> ToolCall {
         let mut t = ToolCall::new("t1", name, input);

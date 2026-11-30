@@ -100,7 +100,13 @@ area:
   update it. Sending a new message closes an edit you didn't change; one
   you changed stays open.
 - Reading, searching and thinking steps fold into "Explored …"; commands,
-  edits (with inline diffs), plans and to-dos get their own cards.
+  edits (with inline diffs), plans and to-dos get their own cards. An
+  edit's card shows its first lines; click it for all of them.
+- **Big chats stay quick.** Lary draws only what's in sight of a long edit
+  or diff, keeps a subagent's own transcript (its screenshots, its long
+  outputs) out of the chat's view (its tab shows it in full), and lets go
+  of the memory of chats you aren't using (not on screen, in a tab,
+  running, or among the last few you opened); they load again when opened.
 - A turn's steps show as they come; when the agent finishes, with its
   answer after its last step, they slide shut under "Worked for 16s", with
   the answer (and any error) below and 👍 👎, copy, fork and the time.
@@ -238,7 +244,9 @@ the chat shows it, the side panel says so and can take it back ("Show it
 here"); a chat's browser pages show while it's in focus.
 
 - **Changes:** Local Changes (git) or Agent Edits, picked from the menu at
-  its top (each with its file count), file by file, with discard, commit,
+  its top (each with its file count), file by file (a few small ones open
+  by themselves; a long diff shows its first 300 lines, the rest on
+  **Show more**), with discard, commit,
   commit & push and Create PR (through `gh`). The branch sits at the
   right of the header. It keeps up by itself: files changed, staged or
   switched show within two seconds, with nothing to refresh. A worktree's

@@ -1088,6 +1088,55 @@ impl App {
             crate::keep::list_home();
         }
         self.view.set(v);
+        // A moment after moving on, chats nothing uses give their memory back.
+        if old != new && old.is_some() {
+            spawn_forever(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                self.trim_loaded();
+            });
+        }
+    }
+
+    /// Let go of chats nothing uses: not on screen, in a tab, running,
+    /// waiting on you or with messages queued, beyond the last few shown (so
+    /// going back to those is instant). A big chat holds hundreds of MB,
+    /// given back now; it loads again when it's opened.
+    pub fn trim_loaded(mut self) {
+        const KEEP_RECENT: usize = 4;
+        let mut keep: HashSet<String> = HashSet::new();
+        if let Some(id) = self.view.peek().session_id() {
+            keep.insert(id.to_string());
+        }
+        if let Some(p) = self.panes.peek().as_ref() {
+            keep.extend(p.chats());
+        }
+        keep.extend(self.tabs.peek().iter().filter_map(|t| t.view.session_id().map(String::from)));
+        keep.extend(self.running.peek().keys().cloned());
+        keep.extend(self.live.peek().keys().cloned());
+        keep.extend(self.permissions.peek().iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k.clone()));
+        keep.extend(self.queue.peek().iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k.clone()));
+        {
+            let ui = self.ui.peek();
+            let mut recent = Vec::new();
+            for v in ui.history.iter().rev() {
+                if let Some(id) = v.session_id().filter(|id| !recent.iter().any(|r: &String| r == id)) {
+                    recent.push(id.to_string());
+                    if recent.len() >= KEEP_RECENT {
+                        break;
+                    }
+                }
+            }
+            keep.extend(recent);
+        }
+        let gone: Vec<String> = self.open.peek().keys().filter(|id| !keep.contains(*id)).cloned().collect();
+        for id in gone {
+            let sig = self.open.write().remove(&id);
+            // Nothing on screen reads it; its messages go now (the signal
+            // itself, a few bytes, stays with the window).
+            if let Some(mut sig) = sig {
+                sig.write().messages = Vec::new();
+            }
+        }
     }
 
     /// Leave Settings for where you were before opening it (the newest

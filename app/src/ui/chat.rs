@@ -646,7 +646,9 @@ fn ChatHeader(id: String) -> Element {
 fn ToolLayer(id: String, tab: RightTab) -> Element {
     rsx! {
         div { class: "tool-layer",
-            super::right::ToolBody { key: "{tab:?}-{id}", id: id.clone(), tab, in_chat: true }
+            for k in [format!("{tab:?}-{id}")] {
+                super::right::ToolBody { key: "{k}", id: id.clone(), tab, in_chat: true }
+            }
         }
     }
 }
@@ -801,7 +803,11 @@ fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
                             div { class: "rp-body", div { class: "rp-empty", "Choose a chat to see its details here." } }
                         }
                     } else {
-                        RightPane { id: chat.clone() }
+                        // Keyed by the chat in focus: its own panel, as when
+                        // it's shown alone.
+                        for k in [chat.clone()] {
+                            RightPane { key: "{k}", id: k.clone() }
+                        }
                     }
                 }
             }
@@ -829,8 +835,12 @@ fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_
             let i = order.iter().position(|k| *k == id).unwrap_or(0);
             let on = active == id;
             let is_full = full.as_deref() == Some(id.as_str());
+            // In a one-item list, so its key counts: another chat in this
+            // widget is a new widget (nothing of the last chat's kept).
             rsx! {
-                ChatWidget { key: "{id}", id: id.clone(), active: on, first: i == 0, top_right: top_right.as_deref() == Some(id.as_str()) || is_full, input_id: INPUT_IDS[i.min(3)], sub: sub.filter(|_| on), full: is_full }
+                for k in [id.clone()] {
+                    ChatWidget { key: "{k}", id: k.clone(), active: on, first: i == 0, top_right: top_right.as_deref() == Some(k.as_str()) || is_full, input_id: INPUT_IDS[i.min(3)], sub: sub.clone().filter(|_| on), full: is_full }
+                }
             }
         }
         Panes::Pick(n) => {

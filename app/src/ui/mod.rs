@@ -230,7 +230,13 @@ pub fn Root() -> Element {
               const all = () => { if (due) return; due = true; requestAnimationFrame(() => { due = false; document.querySelectorAll(SEL).forEach(edge); }); };
               document.addEventListener('scroll', (e) => { if (e.target.matches && e.target.matches(SEL)) edge(e.target); }, true);
               window.addEventListener('resize', all);
-              new MutationObserver(all).observe(document.body, { childList: true, subtree: true });
+              // Only a change in a row of tabs (or a row coming) measures
+              // them: an agent writing elsewhere doesn't.
+              new MutationObserver((muts) => {
+                for (const m of muts) {
+                  if ((m.target.closest && m.target.closest(SEL)) || [...m.addedNodes].some((n) => n.nodeType === 1 && (n.matches(SEL) || n.querySelector(SEL)))) { all(); return; }
+                }
+              }).observe(document.body, { childList: true, subtree: true });
               all();
             }
             if (!window.__laryTabWheel) {
@@ -250,6 +256,8 @@ pub fn Root() -> Element {
         );
         let mut ev = document::eval(
             r#"
+            // Other scripts (each with its own channel) reach the app here.
+            window.__larySend = (m) => dioxus.send(m);
             const mq = window.matchMedia('(prefers-color-scheme: dark)');
             dioxus.send({ t: 'theme', dark: mq.matches });
             mq.addEventListener('change', (e) => dioxus.send({ t: 'theme', dark: e.matches }));
@@ -465,9 +473,22 @@ pub fn Root() -> Element {
                 }
                 const k = JSON.stringify(msg);
                 if (k !== last) { last = k; dioxus.send(msg); }
-                requestAnimationFrame(tick);
               };
-              requestAnimationFrame(tick);
+              // Every frame while a page shows; otherwise a look now and then
+              // (and at once when one comes): no frames drawn for nothing.
+              let soon = 0, frame = 0;
+              const loop = () => {
+                frame = 0;
+                tick();
+                clearTimeout(soon);
+                if (document.getElementById('lb-area')) frame = requestAnimationFrame(loop);
+                else soon = setTimeout(loop, 250);
+              };
+              const kick = () => { if (!frame) { clearTimeout(soon); frame = requestAnimationFrame(loop); } };
+              new MutationObserver((muts) => {
+                if (last.includes('"none"') && muts.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1 && (n.id === 'lb-area' || n.querySelector('#lb-area'))))) kick();
+              }).observe(document.body, { childList: true, subtree: true });
+              kick();
             }
             // Copy buttons of code blocks (in rendered Markdown): the text
             // goes to the system clipboard through the app.
@@ -1541,6 +1562,17 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         }
         // A code block's Copy button: through the system clipboard (the
         // webview's own clipboard API isn't allowed to write).
+        // Where a chat was left scrolled, once its scrolling settles.
+        Some("scroll-kept") => {
+            if let Some(id) = v["id"].as_str().filter(|s| !s.is_empty()) {
+                transcript::keep_scroll(id, &v["kept"]);
+            }
+        }
+        Some("sub-scroll-kept") => {
+            if let (Some(id), Some(key)) = (v["id"].as_str(), v["key"].as_str().filter(|k| k.starts_with("sub."))) {
+                tasks::keep_sub_scroll(id, key, v["top"].as_f64());
+            }
+        }
         // A link in an agent's words: a page in the browser; a file or folder
         // (from its chat's folder) in the side panel's Files.
         Some("open-link") => {

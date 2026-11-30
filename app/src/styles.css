@@ -259,10 +259,12 @@ svg { flex-shrink: 0; display: block; }
 .step .target { color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .step:hover .verb { color: var(--fg); }
 .step:hover .target { color: var(--fg-2); }
-.step.running .verb, .shimmer { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
+.step.running .verb, .shimmer { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s steps(54) infinite; }
 .step.failed .verb { color: var(--red); }
 .step .chev { color: var(--fg-3); opacity: 0; }
 .step:hover .chev { opacity: 1; }
+/* In 54 steps (30 a second): a moving background is repainted each time
+   it moves, and a fast screen would repaint it 120-240 times a second. */
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .sub-steps { margin: 0 0 4px 10px; padding-left: 8px; border-left: 1px solid var(--border); }
 .reasoning-text { margin: 0 4px 6px 8px; padding: 0 0 0 10px; border-left: 1px solid var(--border-2); color: var(--fg-3); font-size: var(--ui-sm); line-height: 1.55; white-space: pre-wrap; }
@@ -1169,6 +1171,8 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 /* Scroll-to-bottom floats at the transcript's bottom edge, above the composer. */
 .transcript > .scroll-bottom { position: sticky; bottom: 10px; left: auto; right: auto; transform: none; height: 0; display: flex; justify-content: center; overflow: visible; z-index: 6; pointer-events: none; }
 .transcript > .scroll-bottom .round-btn { pointer-events: auto; transform: translateY(-100%); box-shadow: var(--shadow-pop); }
+/* At the newest (the page marks a chat scrolled away from it `away`). */
+.transcript:not(.away) > .scroll-bottom { display: none; }
 
 /* Classes for states that used conditional inline styles (Dioxus keeps
    inline properties a new style value drops, so those never reset). */
@@ -1643,7 +1647,7 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .tool-card-head .stats .cnt.del::after, .step .stats .cnt.del::after { content: "-" counter(n); }
 /* A tool line's own counts ("Calling docs › patch +12 -3"). */
 .step .stats { display: inline-flex; gap: 4px; flex-shrink: 0; margin-left: 2px; }
-.tool-card.live .tool-card-head .name { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
+.tool-card.live .tool-card-head .name { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s steps(54) infinite; }
 .tool-card.live { border-color: color-mix(in srgb, var(--accent-c, var(--blue)) 30%, var(--border)); }
 .tool-card.live .preview .pv-line:last-child { animation: pv-in var(--t-3) ease-out; }
 @keyframes pv-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
@@ -2064,8 +2068,9 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
    loading, Seal Stamp for work in the background. */
 .ink-loader { display: inline-block; flex-shrink: 0; vertical-align: middle; overflow: visible; }
 .ink-loader path, .ink-loader circle { fill: currentColor; }
-.ink-orbit { color: var(--accent-c, var(--blue)); }
-.ink-orbit-ring { transform-origin: 24px 24px; animation: ink-orbit 1.8s cubic-bezier(.55, .04, .3, 1) infinite; }
+/* The ring turns with its own svg (its centre is the viewBox's), not as a
+   group inside it: the compositor turns it, with no repaint each frame. */
+.ink-orbit { color: var(--accent-c, var(--blue)); transform-origin: 50% 50%; animation: ink-orbit 1.8s cubic-bezier(.55, .04, .3, 1) infinite; }
 @keyframes ink-orbit {
   0% { transform: rotate(-25deg); opacity: .65; }
   36% { transform: rotate(122deg); opacity: 1; }
@@ -2079,8 +2084,8 @@ html.dragging-project, html.dragging-project * { cursor: grabbing !important; us
 @keyframes ink-stamp-a { 0%, 100% { transform: translate(-3px, -3px); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
 @keyframes ink-stamp-b { 0%, 100% { transform: translate(3px, 3px); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
 @keyframes ink-stamp-dot { 0%, 31%, 85%, 100% { transform: scale(0); opacity: 0; } 43%, 67% { transform: scale(1); opacity: 1; } }
-.app.no-motion .ink-loader * { animation: none !important; }
-.app.no-motion .ink-orbit-ring, .app.no-motion .ink-stamp-a, .app.no-motion .ink-stamp-b { transform: none !important; opacity: 1 !important; }
+.app.no-motion .ink-loader, .app.no-motion .ink-loader * { animation: none !important; }
+.app.no-motion .ink-orbit, .app.no-motion .ink-stamp-a, .app.no-motion .ink-stamp-b { transform: none !important; opacity: 1 !important; }
 .app.no-motion .ink-stamp-dot { transform: none !important; opacity: 1 !important; }
 .c-working { display: inline-flex; margin: 0 4px; }
 

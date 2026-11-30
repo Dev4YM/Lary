@@ -104,6 +104,15 @@ struct TurnRow {
     ended: chrono::DateTime<chrono::Utc>,
 }
 
+/// Where chat `id` was left scrolled: `v` is `{turn, offset}`, or null at
+/// the newest (the page sends it once scrolling settles).
+pub fn keep_scroll(id: &str, v: &serde_json::Value) {
+    match serde_json::from_value::<Scrolled>(v.clone()) {
+        Ok(s) => crate::keep::set_value(id, "scroll", &Some(s)),
+        Err(_) => crate::keep::set_value(id, "scroll", &None::<Scrolled>),
+    }
+}
+
 /// Where a chat was scrolled to when left (kept unless it was at the
 /// bottom): a turn, counted from the first, and how far its top was above
 /// the view's.
@@ -150,12 +159,10 @@ pub fn Transcript(id: String) -> Element {
     use_context_provider(|| CardKeep(id.clone()));
     // Opened where it was left (in a past launch too), else at the bottom.
     let kept = use_hook(|| crate::keep::value::<Scrolled>(&id, "scroll"));
-    let mut at_bottom = use_signal(|| kept.is_none());
     let mut shown = use_signal(|| {
         let total = app.with_session(&id, |s| turn_spans(&s.messages).len()).unwrap_or(0);
         kept.map(|k| total.saturating_sub(k.turn)).unwrap_or(0).max(TURN_WINDOW)
     });
-    let mut scroll_gen = use_signal(|| 0u64);
     // Messages sent into the turn that are being taken back.
     let taking_back = crate::state::use_ui(|u| u.unsteering.clone())();
     let Some(sig) = app.session_sig(&id) else { return rsx! {} };
@@ -264,8 +271,9 @@ pub fn Transcript(id: String) -> Element {
                         if (!cur) {{ const first = n.querySelector('[data-uid]'); cur = first && first.dataset.uid; }}
                         n.querySelectorAll('[data-uid]').forEach(d => d.classList.toggle('on', d.dataset.uid === cur));
                     }};
+                    // A few times a second while it scrolls, not every frame.
                     let pending = false;
-                    el.addEventListener('scroll', () => {{ if (!pending) {{ pending = true; requestAnimationFrame(() => {{ pending = false; current(); }}); }} }}, {{ passive: true }});
+                    el.addEventListener('scroll', () => {{ if (!pending) {{ pending = true; setTimeout(() => {{ pending = false; current(); }}, 120); }} }}, {{ passive: true }});
                     el.__current = current;
                     // The timeline shows only with room beside the text: near
                     // it, it would sit on the agent's words.
@@ -297,16 +305,45 @@ pub fn Transcript(id: String) -> Element {
                         lastTop = el.scrollTop;
                     }}, {{ passive: true }});
                     el.addEventListener('wheel', (e) => {{ if (e.deltaY < 0) el.__stick = false; }}, {{ passive: true }});
+                    // Away from the newest: the button down to it shows. Near
+                    // the top: earlier turns load (scroll anchoring keeps the
+                    // view still). Where it was left is kept once it settles.
+                    const look = () => {{
+                        el.classList.toggle('away', el.scrollHeight - el.scrollTop - el.clientHeight >= 120);
+                        if (el.scrollTop < 600 && !el.__more) {{
+                            const b = el.querySelector(':scope > .transcript-inner > .load-earlier');
+                            if (b) {{ el.__more = true; b.click(); setTimeout(() => {{ el.__more = false; }}, 400); }}
+                        }}
+                    }};
+                    let settle = 0, looking = 0;
+                    el.addEventListener('scroll', () => {{
+                        if (!looking) looking = setTimeout(() => {{ looking = 0; look(); }}, 90);
+                        clearTimeout(settle);
+                        settle = setTimeout(() => {{
+                            let kept = null;
+                            if (el.scrollHeight - el.scrollTop - el.clientHeight >= 120) {{
+                                const top = el.getBoundingClientRect().top;
+                                const turns = el.querySelectorAll(':scope > .transcript-inner > .turn');
+                                for (let i = 0; i < turns.length; i++) {{
+                                    const r = turns[i].getBoundingClientRect();
+                                    if (r.bottom > top) {{ kept = {{ turn: Number(el.dataset.first || 0) + i, offset: top - r.top }}; break; }}
+                                }}
+                            }}
+                            if (window.__larySend) window.__larySend({{ t: 'scroll-kept', id: el.dataset.sid, kept }});
+                        }}, 400);
+                    }}, {{ passive: true }});
                     // Down to the newest: a glide, or a jump with reduced
                     // motion; it stops as soon as the user scrolls up.
                     el.__follow = () => {{
                         if (el.closest('.no-motion')) {{ el.scrollTop = el.scrollHeight; return; }}
                         if (el.__gliding) return;
                         el.__gliding = true;
+                        // A line or two (a reply being written) in one step;
+                        // more glides.
                         const step = () => {{
                             const d = el.scrollHeight - el.clientHeight - el.scrollTop;
                             if (!el.__stick || d <= 1) {{ el.__gliding = false; return; }}
-                            el.scrollTop += Math.max(1, Math.ceil(d * 0.2));
+                            el.scrollTop += d <= 64 ? d : Math.max(1, Math.ceil(d * 0.25));
                             requestAnimationFrame(step);
                         }};
                         requestAnimationFrame(step);
@@ -425,43 +462,10 @@ pub fn Transcript(id: String) -> Element {
                 }
             }
         }
-        div { class: "transcript", id: "{tid}", "data-fresh": "1", "data-first": "{first}",
+        // Scrolling is the page's own (see the effect above): it costs the
+        // app nothing until it settles, and then only where it was left.
+        div { class: if kept.is_some() { "transcript away" } else { "transcript" }, id: "{tid}", "data-fresh": "1", "data-first": "{first}", "data-sid": "{id}",
             "data-anchor": kept.map(|k| format!("{}:{}", k.turn, k.offset)).unwrap_or_default(),
-            onscroll: {
-                let (sid0, tid0) = (id.clone(), tid.clone());
-                move |e: ScrollEvent| {
-                    let d = e.data();
-                    let near = (d.scroll_height() as f64 - d.scroll_top() - d.client_height() as f64) < 120.0;
-                    if near != at_bottom() { at_bottom.set(near); }
-                    // Where it's scrolled to is kept once it settles.
-                    scroll_gen += 1;
-                    let gen = *scroll_gen.peek();
-                    let (sid, tid) = (sid0.clone(), tid0.clone());
-                    spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                        if *scroll_gen.peek() != gen {
-                            return;
-                        }
-                        let js = format!(
-                            "return (() => {{ const el = document.getElementById('{tid}'); if (!el) return null; if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) return {{ bottom: true }}; const top = el.getBoundingClientRect().top; const turns = [...el.querySelectorAll('.transcript-inner > .turn')]; for (let i = 0; i < turns.length; i++) {{ const r = turns[i].getBoundingClientRect(); if (r.bottom > top) return {{ turn: Number(el.dataset.first || 0) + i, offset: top - r.top }}; }} return null; }})()"
-                        );
-                        let Ok(v) = document::eval(&js).join::<serde_json::Value>().await else { return };
-                        if v.get("bottom").is_some() {
-                            crate::keep::set_value(&sid, "scroll", &None::<Scrolled>);
-                        } else if let Ok(s) = serde_json::from_value::<Scrolled>(v) {
-                            crate::keep::set_value(&sid, "scroll", &Some(s));
-                        }
-                    });
-                    // Load earlier turns before the user reaches the top; scroll
-                    // anchoring keeps the view steady while they mount.
-                    if d.scroll_top() < 600.0 && first > 0 {
-                        let want = total - first + TURN_WINDOW;
-                        if shown() < want {
-                            shown.set(want);
-                        }
-                    }
-                }
-            },
             // Clicking empty space or another message ends editing a prompt.
             onclick: move |_| {
                 if app.editing.peek().msg.is_some() {
@@ -522,16 +526,15 @@ pub fn Transcript(id: String) -> Element {
                 }
             }
             // Sticky inside the scroller: always just above the composer,
-            // however tall the composer grows.
-            if !at_bottom() {
-                div { class: "scroll-bottom",
-                    button { class: "round-btn", title: "Scroll to bottom",
-                        onclick: move |e| {
-                            e.stop_propagation();
-                            document::eval(&format!("const el = document.getElementById('{tid3}'); el && el.scrollTo({{top: el.scrollHeight}});"));
-                        },
-                        Icon { i: I::ArrowDown, size: 15 }
-                    }
+            // however tall the composer grows; there while it's scrolled
+            // away from the newest (`away`, set by the page).
+            div { class: "scroll-bottom",
+                button { class: "round-btn", title: "Scroll to bottom",
+                    onclick: move |e| {
+                        e.stop_propagation();
+                        document::eval(&format!("const el = document.getElementById('{tid3}'); el && el.scrollTo({{top: el.scrollHeight}});"));
+                    },
+                    Icon { i: I::ArrowDown, size: 15 }
                 }
             }
         }

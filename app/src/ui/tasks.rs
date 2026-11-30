@@ -174,6 +174,12 @@ struct SubScroll {
     top: f64,
 }
 
+/// Where chat `id`'s subagent transcript (`key`) was left: scrolled up to
+/// `top`, or (`None`) at the newest.
+pub fn keep_sub_scroll(id: &str, key: &str, top: Option<f64>) {
+    crate::keep::set_value(id, key, &top.map(|top| SubScroll { top }));
+}
+
 #[component]
 pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
     let app = use_app();
@@ -189,6 +195,8 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
     });
     // Run once its transcript is on the page (it may still be loading now).
     let start_js = {
+        let sid_js = serde_json::to_string(&session_id).unwrap_or_default();
+        let key_js = serde_json::to_string(&scroll_key).unwrap_or_default();
         let start = match kept {
             Some(k) => format!("el.scrollTop = {}; el.__follow = false;", k.top),
             None => "el.scrollTop = el.scrollHeight; el.__follow = true;".to_string(),
@@ -198,14 +206,23 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
                 const el = document.getElementById('{body_id}'); if (!el || el.__wired) return;
                 el.__wired = true;
                 {start}
-                el.addEventListener('scroll', () => {{ el.__follow = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}, {{ passive: true }});
+                // Kept once it settles (the page's own scrolling costs the
+                // app nothing until then).
+                let settle = 0;
+                el.addEventListener('scroll', () => {{
+                    el.__follow = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+                    clearTimeout(settle);
+                    settle = setTimeout(() => {{
+                        const up = el.scrollHeight - el.scrollTop - el.clientHeight >= 40;
+                        if (window.__larySend) window.__larySend({{ t: 'sub-scroll-kept', id: {sid_js}, key: {key_js}, top: up ? el.scrollTop : null }});
+                    }}, 400);
+                }}, {{ passive: true }});
                 const keepUp = () => {{ if (el.__follow) el.scrollTop = el.scrollHeight; }};
                 const inner = el.firstElementChild;
                 if (inner) new ResizeObserver(keepUp).observe(inner);
             }})"#
         )
     };
-    let mut scroll_gen = use_signal(|| 0u64);
     let show_reasoning = app.config.read().settings.show_reasoning;
     let found = app.with_session(&session_id, |s| (s.title.clone(), find_tool(&s.messages, &tool_id).cloned()));
     let Some((parent_title, tool)) = found else {
@@ -270,26 +287,6 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
             div { class: "tk-tx-body", id: "{body_id}",
                 onmounted: move |_| {
                     document::eval(&start_js);
-                },
-                onscroll: {
-                    let (sid, key, bid) = (session_id.clone(), scroll_key.clone(), body_id.clone());
-                    move |_| {
-                        // Kept once it settles.
-                        scroll_gen += 1;
-                        let gen = *scroll_gen.peek();
-                        let (sid, key, bid) = (sid.clone(), key.clone(), bid.clone());
-                        spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                            if *scroll_gen.peek() != gen {
-                                return;
-                            }
-                            let js = format!("return (() => {{ const el = document.getElementById('{bid}'); if (!el) return null; return {{ top: el.scrollTop, bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}; }})()");
-                            let Ok(v) = document::eval(&js).join::<serde_json::Value>().await else { return };
-                            let at_bottom = v["bottom"].as_bool().unwrap_or(true);
-                            let top = v["top"].as_f64().unwrap_or(0.0);
-                            crate::keep::set_value(&sid, &key, &(!at_bottom).then_some(SubScroll { top }));
-                        });
-                    }
                 },
                 div { class: "transcript-inner selectable",
                     if let Some(p) = prompt {

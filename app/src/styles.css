@@ -1013,29 +1013,39 @@ html.dragging-chat, html.dragging-chat * { cursor: grabbing !important; user-sel
   .menu-anchor.select { max-width: 100%; }
 }
 
-/* Agent + model picker: a search box, a rail of icons (the favorites, then
-   each harness) and the chosen tab's models in groups. */
+/* Agent + model picker: a search box over one list (the favorites, then
+   each harness's models). A rail of the harnesses shows over the list's
+   left edge only while it scrolls. */
 /* The picker's card hangs beside it (see `.mp-card`): the picker itself
    doesn't clip, its body does (over the overflow menus get set inline when
    placed: its list scrolls, never the picker). */
-.menu.model-picker { --menu-max: 420px; width: 440px; height: 420px; padding: 0; display: flex; flex-direction: column; overflow: visible !important; }
+.menu.model-picker { --menu-max: 420px; width: 380px; height: 420px; padding: 0; display: flex; flex-direction: column; overflow: visible !important; }
 .model-picker .mp-body { border-radius: 0 0 var(--r-md) var(--r-md); overflow: hidden; }
 .mp-group .gi { display: inline-flex; align-self: center; width: 14px; justify-content: center; color: var(--fg-3); }
 .mp-search { display: flex; align-items: center; gap: var(--sp-4); height: 42px; padding: 0 var(--sp-5); border-bottom: 1px solid var(--border); color: var(--fg-3); flex-shrink: 0; }
 .mp-search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-size: var(--ui-md); color: var(--fg); user-select: text; }
 .mp-search input::placeholder { color: var(--fg-3); }
-.mp-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 48px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.mp-rail { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); padding: var(--sp-2) 0; border-right: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.mp-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mp-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-2) var(--sp-2); }
+/* Each harness's header, held at the top while its models pass; a hairline
+   across the picker parts one harness from the next. */
+.mp-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: var(--sp-3); margin: 0 calc(-1 * var(--sp-2)); padding: var(--sp-4) calc(var(--sp-3) + var(--sp-2)) var(--sp-1); background: var(--card-2); font-size: var(--ui-xs); font-weight: 500; color: var(--fg-3); }
+.mp-list > .mp-group:not(:first-child) { border-top: 1px solid var(--border); margin-top: var(--sp-2); }
+/* The rail: a panel of its own beside the picker, as tall as it, on the
+   side away from the card (over the list's edge only when the window has
+   no room beside it). It shows while the list scrolls (the picker's script
+   sets `.scrolling`) and while the pointer is on it, sliding in from the
+   picker. */
+.mp-rail { position: absolute; top: 0; bottom: 0; right: calc(100% + 6px); z-index: 2; width: 48px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); padding: var(--sp-2) 0;
+  background: var(--card-2); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); overflow-y: auto; scrollbar-width: none;
+  opacity: 0; transform: translateX(8px); pointer-events: none; transition: opacity var(--t-2) ease, transform 260ms var(--ease); }
+.mp-rail.to-right { right: auto; left: calc(100% + 6px); transform: translateX(-8px); }
+.mp-rail.inside { right: auto; left: 0; top: 43px; border-radius: 0 0 0 var(--r-md); box-shadow: 1px 0 0 var(--border), 6px 0 14px -10px rgba(0, 0, 0, .18); transform: translateX(-6px); }
 .mp-rail::-webkit-scrollbar { display: none; }
-.mp-rail .grow { flex: 1; min-height: var(--sp-2); }
-.mp-tab { position: relative; width: 36px; height: 36px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-md); color: var(--fg-3); }
+.model-picker.scrolling .mp-rail, .mp-rail:hover { opacity: 1; transform: none; pointer-events: auto; }
+.mp-tab { position: relative; width: 34px; height: 34px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-md); color: var(--fg-3); }
 .mp-tab:hover { background: var(--hover); color: var(--fg); }
 .mp-tab.on { background: var(--selected); color: var(--fg); }
-.mp-rail-sep { width: 16px; height: 1px; flex-shrink: 0; margin: var(--sp-2) 0; background: var(--border); }
-.mp-using { position: absolute; right: 3px; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-c, var(--blue)); box-shadow: 0 0 0 2px var(--card-2); }
-.mp-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-2) var(--sp-2); }
-.mp-group { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-4) var(--sp-3) var(--sp-1); background: var(--card-2); font-size: var(--ui-xs); font-weight: 500; color: var(--fg-3); }
-.mp-group .sub { font-weight: 400; color: var(--fg-4); font-variant-numeric: tabular-nums; }
 .mp-empty { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: 40px var(--sp-5); text-align: center; font-size: var(--ui-sm); color: var(--fg-3); }
 .mp-row { height: 34px !important; font-size: var(--ui-md); }
 .mp-row .lg { color: var(--fg-3); }
@@ -1121,20 +1131,20 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 /* Menus opened at the pointer start hidden until placed inside the window. */
 .menu.ctx-menu, #ctx-menu { position: fixed; z-index: 1500; }
 
-/* Model picker rows: name, note, then context and price on the right. */
-.mp-row { gap: 8px; }
+/* Model picker rows: the logo and the name (Default and a favorite of
+   another harness add a quiet note), and a check on the one in use. */
+.mp-row { gap: 10px; }
 .mp-row .mp-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
 .mp-row .mp-name .mp-label { flex-shrink: 0; max-width: 72%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mp-row .mp-note { font-size: var(--ui-xs); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
-.mp-row .mp-meta { font-size: var(--ui-xs); color: var(--fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.mp-row .mp-note { color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
 .mp-row .check { margin-left: 0; padding-left: 2px; width: 15px; flex-shrink: 0; }
-@media (max-width: 620px) { .mp-row .mp-meta { display: none; } }
 
 /* The model's card beside the picker: the model pointed at (or in use),
-   its plan, its reasoning and options. Placed by the picker's script, never
-   over the picker: beside it where it fits, else above or below (scrolling
-   when the room there is shorter than it); hidden until then. */
-.mp-card { position: absolute; top: 0; width: 300px; display: flex; flex-direction: column; background: var(--card-2); border-radius: var(--r-md); box-shadow: var(--shadow-pop);
+   its context and plan, its reasoning and options, its place among the
+   favorites. Placed by the picker's script, never over the picker: on its
+   right where it fits, else its left, else above or below (scrolling when
+   the room there is shorter than it); hidden until then. */
+.mp-card { position: absolute; top: 0; width: 320px; display: flex; flex-direction: column; background: var(--card-2); border-radius: var(--r-lg); box-shadow: var(--shadow-pop);
   font-size: var(--ui-sm); color: var(--fg-2); cursor: default; visibility: hidden; translate: var(--mc-dx, 0px) var(--mc-dy, 0px); max-height: var(--mc-max, none); }
 .mp-card.capped { overflow-y: auto; }
 .mp-card.capped > * { flex-shrink: 0; }
@@ -1150,13 +1160,21 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .mp-card.right::after { top: 0; height: 420px; right: 100%; width: 9px; }
 .mp-card.above::after { left: 0; right: 0; top: 100%; height: 9px; }
 .mp-card.below::after { left: 0; right: 0; bottom: 100%; height: 9px; }
-.mc-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 10px; }
+/* Lary's grain in the top right corner: ink dots, densest at the corner and
+   thinning out (a dither mask the picker's script draws once). */
+.mc-dither { position: absolute; top: 0; right: 0; width: 200px; height: 80px; border-top-right-radius: inherit; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  -webkit-mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / 200px calc(84px * 8) no-repeat;
+  mask: var(--mc-corner, linear-gradient(transparent, transparent)) 0 0 / 200px calc(84px * 8) no-repeat;
+  animation: mc-twinkle 3.2s steps(8, jump-none) infinite; }
+/* 8 frames of 80 px, each with 4 px of blank under it. */
+@keyframes mc-twinkle { to { -webkit-mask-position: 0 calc(-84px * 7); mask-position: 0 calc(-84px * 7); } }
+.mp-card > :not(.mc-dither) { position: relative; }
+.mc-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 8px; }
 .mc-head .lg { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; flex-shrink: 0; color: var(--fg-2); }
-.mc-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mc-title .nm { font-size: var(--ui-md); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mc-title .sub { font-size: var(--ui-xs); color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mc-using { display: inline-flex; color: var(--accent-c, var(--blue)); }
-.mc-facts { display: flex; flex-direction: column; gap: 2px; padding: 0 12px 10px; }
+.mc-head .nm { flex-shrink: 0; max-width: 70%; font-size: var(--ui-md); font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-head .note { flex: 1; min-width: 0; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-facts { display: flex; flex-direction: column; gap: 2px; padding: 0 14px 12px; }
 .mc-fact { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .mc-fact .k { flex: 1; min-width: 0; color: var(--fg-3); }
 .mc-fact .v { color: var(--fg); font-weight: 500; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
@@ -1167,37 +1185,51 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .mc-accts { align-items: flex-start; padding-top: 2px; }
 .mc-accts .k { padding-top: 3px; }
 .mc-acct-list { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 72%; }
-.mc-settings { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 8px; border-top: 1px solid var(--border); }
+.mc-settings { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 8px; border-top: 1px solid var(--border); }
 .mc-label { display: flex; align-items: baseline; gap: 8px; color: var(--fg-3); }
 .mc-label .v { margin-left: auto; color: var(--fg); font-weight: 500; }
-.mc-reset { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 18px; align-self: center; border-radius: var(--r-xs); color: var(--fg-3); }
-.mc-reset:hover { background: var(--hover); color: var(--fg); }
-/* Reasoning: the bar fills to the level picked and its knob glides there. */
-.mc-slider { --k: 10px; position: relative; height: 30px; margin-bottom: 4px; border-radius: var(--r-md); background: var(--chip); overflow: hidden; }
-.mc-slider .fill { position: absolute; left: 0; top: 0; bottom: 0; width: calc((100% - var(--k)) * var(--p) + var(--k));
-  background: radial-gradient(circle, color-mix(in srgb, #fff 34%, transparent) 0.7px, transparent 1.2px) 0 0 / 4px 4px,
-    linear-gradient(90deg, color-mix(in srgb, var(--accent-c, var(--blue)) 55%, var(--chip)), var(--accent-c, var(--blue)));
-  transition: width var(--t-3) var(--ease); }
+/* Reasoning: a bar in Lary's ink, filled up to the level picked, the ink
+   dithered like the grain of Lary's mark: solid at first, then more and more
+   dots along the bar (a higher level reaches denser ink), and a clean band
+   just before the knob. The dots are alive: they crawl toward the knob with
+   a denser wave running through them (frames the picker's script draws).
+   The bar grows in when it appears; on a new level the fill and knob move
+   on a damped spring, settling softly just past it and back. */
+.mc-slider { --k: 14px; --g: 2px; --spring: linear(0, 0.056 3.8%, 0.186 7.7%, 0.35 11.5%, 0.516 15.4%, 0.668 19.2%, 0.794 23.1%, 0.893 26.9%, 0.964 30.8%, 1.011 34.6%, 1.039 38.5%, 1.052 42.3%, 1.054 46.2%, 1.05 50%, 1.043 53.8%, 1.034 57.7%, 1.025 61.5%, 1.017 65.4%, 1.01 69.2%, 1.005 73.1%, 1.001 76.9%, 0.999 80.8%, 0.998 84.6%, 0.997 88.5%, 0.997 92.3%, 0.998 96.2%, 1);
+  position: relative; height: 32px; margin: 2px 0 4px; border-radius: var(--r-md); background: var(--chip); overflow: hidden; }
+.mc-slider .fill { position: absolute; left: 0; top: 0; bottom: 0; width: calc((100% - var(--k) - 2 * var(--g)) * var(--p) + var(--k) + 2 * var(--g));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 42%, var(--chip)), color-mix(in srgb, var(--accent) 62%, var(--chip)));
+  transition: width 780ms var(--spring); animation: mc-grow 900ms var(--spring) backwards; }
+.mc-slider .fill::before { content: ""; position: absolute; inset: 0; background: var(--accent);
+  -webkit-mask: var(--mc-ramp, linear-gradient(transparent, transparent)) 0 0 / 292px calc(36px * 12) no-repeat;
+  mask: var(--mc-ramp, linear-gradient(transparent, transparent)) 0 0 / 292px calc(36px * 12) no-repeat;
+  animation: mc-dots 1.2s steps(12, jump-none) infinite; }
+/* 12 frames of 32 px, each with 4 px of blank under it. */
+@keyframes mc-dots { to { -webkit-mask-position: 0 calc(-36px * 11); mask-position: 0 calc(-36px * 11); } }
+.mc-slider .fill::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: calc(var(--k) + 2 * var(--g) + 4px);
+  background: color-mix(in srgb, var(--accent) 62%, var(--chip)); }
 .mc-slider .ticks { position: absolute; inset: 0; pointer-events: none; }
-.mc-slider .tick { position: absolute; top: 50%; left: calc((100% - var(--k)) * var(--t) + var(--k) / 2 - 1px); width: 2px; height: 8px; margin-top: -4px; border-radius: 1px;
-  background: color-mix(in srgb, var(--fg-3) 50%, transparent); }
-.mc-slider .tick.under { background: color-mix(in srgb, #fff 45%, transparent); }
-.mc-slider .knob { position: absolute; top: 3px; bottom: 3px; width: var(--k); left: calc((100% - var(--k)) * var(--p)); border-radius: 3px; background: var(--fg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: left var(--t-3) var(--ease); pointer-events: none; }
+.mc-slider .tick { position: absolute; top: 50%; left: calc((100% - var(--k) - 2 * var(--g)) * var(--t) + var(--g) + var(--k) / 2 - 1px); width: 2px; height: 10px; margin-top: -5px; border-radius: 1px;
+  background: color-mix(in srgb, var(--fg-3) 40%, transparent); }
+.mc-slider .knob { position: absolute; top: 3px; bottom: 3px; width: var(--k); left: calc((100% - var(--k) - 2 * var(--g)) * var(--p) + var(--g)); border-radius: 5px; background: var(--accent);
+  box-shadow: 0 0 0 2px var(--card-2), 0 1px 3px rgba(0, 0, 0, .22); transition: left 780ms var(--spring); animation: mc-knob 900ms var(--spring) backwards; pointer-events: none; }
+@keyframes mc-grow { from { width: calc(var(--k) + 2 * var(--g)); } }
+@keyframes mc-knob { from { left: var(--g); } }
 .mc-slider .stops { position: absolute; inset: 0; display: flex; }
 .mc-slider .stop { flex: 1; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
 .mc-seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--chip); }
 .mc-seg button { flex: 1; height: 24px; border-radius: var(--r-sm); font-size: var(--ui-xs); color: var(--fg-2); }
 .mc-seg button:hover { color: var(--fg); }
 .mc-seg button.on { background: var(--card-2); color: var(--fg); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
-.mc-opt { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0; border: 0; background: none; text-align: left; color: var(--fg-2); }
+.mc-opt { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0; border: 0; background: none; text-align: left; color: var(--fg); }
+.mc-opt svg { color: var(--fg-3); }
 .mc-opt > span:first-of-type { flex: 1; }
-.mc-opt:hover { color: var(--fg); }
 .mc-opt .toggle { pointer-events: none; }
-.mc-fav { display: flex; align-items: center; justify-content: center; gap: 6px; height: 30px; margin: 2px 8px 8px; border-radius: var(--r-md); background: var(--chip); color: var(--fg-2); }
-.mc-fav:hover { background: var(--hover); color: var(--fg); }
-.mc-fav.on svg { color: var(--amber); fill: currentColor; }
-.app.no-motion .mc-slider .fill, .app.no-motion .mc-slider .knob { transition: none; }
+.mc-foot { padding: 8px; border-top: 1px solid var(--border); }
+.mc-fav { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 32px; border-radius: var(--r-md); background: var(--chip); color: var(--fg); }
+.mc-fav:hover { background: var(--hover); }
+.mc-fav .n { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.app.no-motion .mc-slider .fill, .app.no-motion .mc-slider .knob { transition: none; animation: none; }
 
 /* Settings → Models: the registry. */
 .mr-meta { font-size: var(--ui-xs); color: var(--fg-3); font-weight: 400; }

@@ -112,14 +112,15 @@ onto the chat area:
   stop button as it would while running, but disabled: reply and stop it
   there, or here once it finishes.
 - The model picker has a search box and one list of every enabled
-  harness's models, your favorites first. A rail of icons beside it
-  (★ Favorites, then each harness) follows the list as it scrolls, and a
-  click on one takes the list there; typing searches every model. Beside
-  the picker, a card shows the model you point at (or the one in use):
-  its context, output and price, what's left of the plan's windows, the
-  accounts the chat can run as, and its options, with reasoning effort as
-  a slider, context size, **Fast** and **Ultracode**, and **Add to
-  favorites**. Changing an option on a model not in use switches to it.
+  harness's models, your favorites first, each row just its name. While
+  the list scrolls, a panel of icons beside it (★ Favorites, then each
+  harness) shows which one you're in, and a click on one takes the list
+  there; typing searches every model. On the picker's right, a card shows
+  the model you point at (or the one in use): its context, what's left of
+  the plan's windows, the accounts the chat can run as, and its options,
+  with reasoning effort as a slider, context size, **Fast** and
+  **Ultracode**, and **Favorite** (with its place among them once it's
+  one). Changing an option on a model not in use switches to it.
   Claude Code's models are listed by their real versions (Opus 5.5,
   Sonnet 5.5, …), and its **Default** row names the model the chat's
   account really gets. Codex's efforts end with **Ultra** where it offers

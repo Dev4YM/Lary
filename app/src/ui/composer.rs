@@ -1760,11 +1760,12 @@ Effort: {}", c.efforts.iter().map(|e| lary_agents::models::effort_label(e)).coll
 }
 
 /// Agent + model picker. One list: the favorites first, then every model
-/// each harness offers, by harness; a rail of icons beside it follows the
-/// list as it scrolls (and takes it to a harness on a click); typing
-/// searches them all. Beside it, a card on the model the pointer is on (or
-/// the one in use): what it is, the plan it runs on, its reasoning, its
-/// options, and its place in the favorites. Fixed size so it never jumps.
+/// each harness offers, by harness, each row just its name; while it
+/// scrolls, a rail of the harnesses shows over its left edge (a click takes
+/// the list there); typing searches them all. Beside it, a card on the
+/// model the pointer is on (or the one in use): its context and plan, its
+/// reasoning and options, and its place in the favorites. Fixed size so it
+/// never jumps.
 #[component]
 fn ModelPicker(
     open: Signal<bool>,
@@ -1898,7 +1899,6 @@ fn ModelPicker(
                 });
             },
             div { class: "mp-search",
-                Icon { i: I::Search, size: 12 }
                 input {
                     placeholder: "Search models",
                     value: "{query}",
@@ -1925,41 +1925,6 @@ fn ModelPicker(
                 }
             }
             div { class: "mp-body",
-                // The rail: the favorites, then each harness. It follows the
-                // list as it scrolls; a click takes the list there.
-                div { class: "mp-rail", onmouseenter: move |_| *rest.write() += 1,
-                    if !fav_rows.is_empty() && q.is_empty() {
-                        button { class: "mp-agent mp-tab", "data-sec": "fav", title: "Favorites",
-                            Icon { i: I::Star, size: 17, stroke: 1.5 }
-                        }
-                        div { class: "mp-rail-sep" }
-                    }
-                    for (k, name, sub, _) in sections.iter().cloned() {
-                        {
-                            let using = k == agent;
-                            let logo = agent_logo(&k);
-                            let tip = if using { format!("{name} · in use") } else if sub.is_empty() { name.clone() } else { format!("{name} · {sub}") };
-                            rsx! {
-                                button { key: "{k.id()}", class: "mp-agent mp-tab", "data-sec": "{k.id()}", title: "{tip}",
-                                    if let Some(svg) = logo { Logo { svg, size: 18 } } else { Icon { i: I::Bot, size: 17 } }
-                                    if using { span { class: "mp-using" } }
-                                }
-                            }
-                        }
-                    }
-                    div { class: "grow" }
-                    button { class: "mp-agent mp-tab", title: "Manage {cur_name} models",
-                        onclick: {
-                            let k = agent.clone();
-                            move |_| {
-                                let mut o = open;
-                                o.set(false);
-                                app.open_models(Some(k.clone()));
-                            }
-                        },
-                        Icon { i: I::Settings, size: 17, stroke: 1.5 }
-                    }
-                }
                 div { class: "mp-list",
                     if !fav_rows.is_empty() && q.is_empty() {
                         div { class: "mp-group", "data-sec": "fav",
@@ -1969,10 +1934,11 @@ fn ModelPicker(
                         for (k, row) in fav_rows.clone() {
                             {
                                 let (k1, k2, m1, m2) = (k.clone(), k.clone(), row.id.clone(), row.id.clone());
+                                // Another harness's: which one runs it.
                                 let note = if k == agent { String::new() } else { name_of(&k) };
                                 rsx! {
                                     PickRowItem { key: "fav-{k.id()}-{row.id.clone().unwrap_or_default()}",
-                                        agent: k.clone(), row: PickRow { note, ..row.clone() },
+                                        agent: k.clone(), row: PickRow { note, meta: String::new(), ..row.clone() },
                                         checked: in_use(&k, &row.id),
                                         onpick: move |_| onpick.call((k1.clone(), m1.clone())),
                                         onhover: move |_| hover(k2.clone(), m2.clone()),
@@ -1981,18 +1947,19 @@ fn ModelPicker(
                             }
                         }
                     }
-                    for (k, name, sub, rows) in sections.iter().cloned() {
+                    for (k, name, _, rows) in sections.iter().cloned() {
                         div { key: "h-{k.id()}", class: "mp-group", "data-sec": "{k.id()}",
                             span { class: "gi", if let Some(svg) = agent_logo(&k) { Logo { svg, size: 12 } } else { Icon { i: I::Bot, size: 12 } } }
                             "{name}"
-                            if !sub.is_empty() { span { class: "sub", "{sub}" } }
                         }
                         for row in rows {
                             {
                                 let (k1, k2, m1, m2) = (k.clone(), k.clone(), row.id.clone(), row.id.clone());
+                                // A row is its name; only Default says what it runs.
+                                let note = if row.id.is_none() { row.note.clone() } else { String::new() };
                                 rsx! {
                                     PickRowItem { key: "{k.id()}-{row.id.clone().unwrap_or_else(|| \"default\".into())}",
-                                        agent: k.clone(), row: row.clone(),
+                                        agent: k.clone(), row: PickRow { note, meta: String::new(), ..row.clone() },
                                         checked: in_use(&k, &row.id),
                                         onpick: move |_| onpick.call((k1.clone(), m1.clone())),
                                         onhover: move |_| hover(k2.clone(), m2.clone()),
@@ -2019,6 +1986,23 @@ fn ModelPicker(
                     }
                 }
             }
+            // The providers: a panel of their own beside the picker, shown
+            // only while the list scrolls (the picker's script), the one in
+            // view lit; a click takes the list there.
+            if q.is_empty() && sections.len() + usize::from(!fav_rows.is_empty()) > 1 {
+                div { class: "mp-rail", onmouseenter: move |_| *rest.write() += 1,
+                    if !fav_rows.is_empty() {
+                        button { class: "mp-tab", "data-sec": "fav", title: "Favorites",
+                            Icon { i: I::Star, size: 16, stroke: 1.5 }
+                        }
+                    }
+                    for (k, name, _, _) in sections.iter().cloned() {
+                        button { key: "{k.id()}", class: "mp-tab", "data-sec": "{k.id()}", title: "{name}",
+                            if let Some(svg) = agent_logo(&k) { Logo { svg, size: 17 } } else { Icon { i: I::Bot, size: 16 } }
+                        }
+                    }
+                }
+            }
             // Reaching the card: a row only passed over on the way stays out.
             div { onmouseenter: move |_| *rest.write() += 1,
             ModelCard {
@@ -2041,28 +2025,61 @@ fn ModelPicker(
     }
 }
 
-/// The picker's script: the rail lights the harness whose models are in
-/// view as the list scrolls (keeping that icon in sight), a click on an icon
-/// glides the list there, and the card sits beside the picker where there's
-/// room (left, right, else above).
+/// The picker's script: while the list scrolls, the rail of harnesses shows
+/// with the one in view lit (a click on an icon glides the list there); the
+/// card sits beside the picker where there's room (right, left, else above
+/// or below); and the dither masks of Lary's grain are drawn once.
 const PICKER_JS: &str = r#"
 requestAnimationFrame(() => requestAnimationFrame(() => {
   const p = document.querySelector('.menu.model-picker'); if (!p) return;
   const list = p.querySelector('.mp-list'), rail = p.querySelector('.mp-rail');
-  // The card never covers the picker: beside it where it fits across (left
-  // first), moved up into the window if it would run past the bottom; else
-  // above or below it, whichever has more room, moved in sideways, and
-  // scrolling inside that room when it's taller. Again each time the menu is
-  // placed (its style), the card changes (its height) or the window resizes.
+  // Lary's grain: ordered (Bayer) dither masks, drawn once at the screen's
+  // own pixels: the reasoning bar's (no dots for its first stretch, then
+  // more and more along it) and the card's corner (densest at the top
+  // right, thinning out). The ink itself is CSS's, so it follows the theme.
+  // Each is a strip of frames, one under the other, that CSS steps through:
+  // the bar's dots crawl a cell at a time toward the knob with a denser wave
+  // running through them; the corner's twinkle.
+  const root = document.documentElement;
+  if (!root.style.getPropertyValue('--mc-ramp')) {
+    const dpr = window.devicePixelRatio || 1, s = Math.max(1, Math.round(2 * dpr));
+    const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    // Each frame is followed by a blank strip (CSS steps by `h + 4` px), so
+    // rounding at a fractional screen scale never shows a sliver of the
+    // next frame at the edge.
+    const strip = (w, h, frames, density) => {
+      const fw = Math.round(w * dpr), fh = Math.round(h * dpr), stride = Math.round((h + 4) * dpr);
+      const c = document.createElement('canvas'); c.width = fw; c.height = stride * frames;
+      const g = c.getContext('2d'); g.fillStyle = '#000';
+      for (let f = 0; f < frames; f++) {
+        for (let y = 0, j = 0; y + s <= fh; y += s, j++) for (let x = 0, i = 0; x < fw; x += s, i++) {
+          const t = (bayer[(j % 4) * 4 + (((i - f) % 4) + 4) % 4] + 0.5) / 16;
+          if (density((x + s / 2) / fw, (y + s / 2) / fh, f / frames) > t) g.fillRect(x, f * stride + y, s, s);
+        }
+      }
+      return 'url(' + c.toDataURL() + ')';
+    };
+    const wave = (x, phase) => Math.pow(Math.max(0, Math.cos(2 * Math.PI * (x * 1.5 - phase))), 6);
+    // Frames a multiple of the 4-cell pattern: the crawl loops seamlessly.
+    root.style.setProperty('--mc-ramp', strip(292, 32, 12, (x, _y, ph) => Math.pow(Math.max(0, (x - 0.08) / 0.92), 1.1) * (0.62 + 0.22 * wave(x, ph))));
+    // (Thinned out before the first fact's row, so no text sits on dots.)
+    root.style.setProperty('--mc-corner', strip(200, 80, 8, (x, y, ph) => Math.pow(Math.max(0, 1 - Math.hypot(1 - x, y * 1.7)), 1.5) * (0.8 + 0.12 * Math.sin(2 * Math.PI * (ph + x * 2 + y)))));
+  }
+  // The card never covers the picker: on its right where it fits across,
+  // else its left, moved up into the window if it would run past the
+  // bottom; else above or below it, whichever has more room, moved in
+  // sideways, and scrolling inside that room when it's taller. Again each
+  // time the menu is placed (its style), the card changes (its height) or the
+  // window resizes.
   const place = () => {
     const card = p.querySelector('.mp-card'); if (!card || !p.isConnected) return;
-    const r = p.getBoundingClientRect(), w = card.offsetWidth || 300, h = card.scrollHeight, g = 8, pad = 8, W = innerWidth, H = innerHeight;
+    const r = p.getBoundingClientRect(), w = card.offsetWidth || 320, h = card.scrollHeight, g = 8, pad = 8, W = innerWidth, H = innerHeight;
     // The window's own title bar draws over everything: the room starts below it.
     const top = (document.querySelector('.menubar')?.getBoundingClientRect().bottom || 0) + pad;
     const inX = (x) => Math.min(Math.max(x, pad), W - pad - w) - x, inY = (y) => Math.max(Math.min(y, H - pad - h), top) - y;
     let side, dx = 0, dy = 0, max = 0;
-    if (r.left - g - w >= pad) { side = 'left'; dy = inY(r.top); }
-    else if (r.right + g + w <= W - pad) { side = 'right'; dy = inY(r.top); }
+    if (r.right + g + w <= W - pad) { side = 'right'; dy = inY(r.top); }
+    else if (r.left - g - w >= pad) { side = 'left'; dy = inY(r.top); }
     else {
       const up = r.top - g - top, down = H - pad - r.bottom - g;
       side = up >= down ? 'above' : 'below';
@@ -2071,6 +2088,15 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     }
     if (!card.classList.contains(side)) { card.classList.remove('left', 'right', 'above', 'below'); card.classList.add(side); }
     card.classList.toggle('capped', max > 0);
+    // The rail of harnesses: beside the picker on the side away from the
+    // card, else over the list's edge when the window has no room.
+    const rail = p.querySelector('.mp-rail');
+    if (rail) {
+      const rw = 48 + 6, roomL = r.left - rw >= pad, roomR = r.right + rw <= W - pad;
+      const at = side !== 'left' && roomL ? 'left' : side !== 'right' && roomR ? 'right' : 'inside';
+      rail.classList.toggle('to-right', at === 'right');
+      rail.classList.toggle('inside', at === 'inside');
+    }
     for (const [k, v] of [['--mc-dx', Math.round(dx) + 'px'], ['--mc-dy', Math.round(dy) + 'px'], ['--mc-max', max > 0 ? Math.floor(max) + 'px' : 'none']]) if (card.style.getPropertyValue(k) !== v) card.style.setProperty(k, v);
   };
   place();
@@ -2083,8 +2109,11 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     const onResize = () => { if (!p.isConnected) return removeEventListener('resize', onResize); place(); };
     addEventListener('resize', onResize);
   }
-  if (!list || !rail) return;
+  if (!list) return;
+  // The rail (looked up each time: a search drops it and brings it back):
+  // the harness in view, lit.
   const spy = () => {
+    const rail = p.querySelector('.mp-rail'); if (!rail) return;
     const heads = [...list.querySelectorAll('.mp-group[data-sec]')];
     const top = list.getBoundingClientRect().top + 8;
     let cur = heads[0] && heads[0].dataset.sec;
@@ -2099,9 +2128,18 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
   if (!list.__spy) {
     list.__spy = true;
     let due = false;
-    list.addEventListener('scroll', () => { if (!due) { due = true; requestAnimationFrame(() => { due = false; spy(); }); } }, { passive: true });
-    rail.addEventListener('click', (e) => {
-      const b = e.target.closest && e.target.closest('[data-sec]'); if (!b) return;
+    list.addEventListener('scroll', () => {
+      // Scrolled by the user: the rail shows, and goes a moment after the
+      // list stops (unless the pointer is on it).
+      if (!p.__quiet) {
+        if (!p.classList.contains('scrolling')) { place(); p.classList.add('scrolling'); }
+        clearTimeout(p.__hide);
+        p.__hide = setTimeout(() => p.classList.remove('scrolling'), 1400);
+      }
+      if (!due) { due = true; requestAnimationFrame(() => { due = false; spy(); }); }
+    }, { passive: true });
+    p.addEventListener('click', (e) => {
+      const b = e.target.closest && e.target.closest('.mp-rail [data-sec]'); if (!b) return;
       const h = list.querySelector('.mp-group[data-sec="' + b.dataset.sec + '"]'); if (!h) return;
       // The headers stick, so where one is says nothing: the section's first
       // model (which doesn't) does, less the header above it.
@@ -2111,9 +2149,11 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     });
     new MutationObserver(() => requestAnimationFrame(spy)).observe(list, { childList: true, subtree: true });
   }
-  // Opened: the model in use in sight.
+  // Opened: the model in use in sight (that scroll is Lary's, so no rail).
+  p.__quiet = true;
   const on = list.querySelector('.mp-row.checked');
   if (on) on.scrollIntoView({ block: 'nearest' });
+  setTimeout(() => { p.__quiet = false; }, 150);
   spy();
 }));
 "#;
@@ -2161,10 +2201,8 @@ fn ModelCard(
         (Some(_), Some(r)) => r.label.clone(),
         (Some(m), None) => m.clone(),
     };
-    let sub = match &model {
-        None => row.as_ref().map(|r| r.note.clone()).filter(|n| !n.is_empty()).map(|n| format!("Runs {n}")).unwrap_or_else(|| "What the agent picks".into()),
-        Some(_) => agent.display_name().to_string(),
-    };
+    // Default says what it runs, beside its name.
+    let note = if model.is_none() { row.as_ref().map(|r| r.note.clone()).unwrap_or_default() } else { String::new() };
     let logo = id.as_deref().and_then(model_logo).or_else(|| agent_logo(&agent));
     let efforts: Vec<String> = choice.as_ref().map(|c| c.efforts.clone()).unwrap_or_default().into_iter().filter(|e| e != "ultracode").collect();
     // The effort it runs at when picked: the chat's own pick when this model
@@ -2178,11 +2216,8 @@ fn ModelCard(
     let has_fast = choice.as_ref().is_some_and(|c| c.fast);
     let has_ultra = agent == AgentKind::ClaudeCode && choice.as_ref().is_some_and(|c| c.ultracode);
     let sel_ultra = using && ultracode;
-    // What Lary's registry knows of it (the list's sizes and prices).
-    let info = id.as_deref().and_then(lary_core::models::lookup);
-    let ctx_tokens = choice.as_ref().and_then(|c| c.context).or_else(|| info.as_ref().and_then(|i| i.context));
-    let out_tokens = info.as_ref().and_then(|i| i.max_output);
-    let price = info.as_ref().and_then(|i| i.price.as_ref()).map(|p| p.short());
+    // Its context: as the agent says, else as Lary's registry knows it.
+    let ctx_tokens = choice.as_ref().and_then(|c| c.context).or_else(|| id.as_deref().and_then(lary_core::models::lookup).and_then(|i| i.context));
     let params = choice.as_ref().and_then(|c| c.params.clone()).filter(|p| p.contexts.len() > 1);
     let sel_context = params.as_ref().and_then(|p| if using { context.clone().or(p.default_context.clone()) } else { p.default_context.clone() });
     // The plan's windows, as much as is left of each.
@@ -2195,7 +2230,8 @@ fn ModelCard(
         .unwrap_or_default();
     let accounts: Vec<lary_core::Account> = if agent == chat_agent && agent != AgentKind::Chat { app.config.read().accounts_for(&agent).into_iter().cloned().collect() } else { Vec::new() };
     let runs_as = account.clone().or_else(|| app.config.peek().default_account(&agent).map(|a| a.id.clone()));
-    let starred = model.as_ref().is_some_and(|m| app.config.read().settings.favorite_models.iter().any(|f| f.agent == agent && &f.model == m));
+    // Its place among the favorites (1 first), when it's one.
+    let fav_at = model.as_ref().and_then(|m| app.config.read().settings.favorite_models.iter().position(|f| f.agent == agent && &f.model == m)).map(|i| i + 1);
     // Turning something on a model not in use picks it first.
     let pick_first = {
         let (k, m) = (agent.clone(), model.clone());
@@ -2244,17 +2280,16 @@ fn ModelCard(
             }
         }
     };
-    let has_facts = ctx_tokens.is_some() || out_tokens.is_some() || price.is_some() || !windows.is_empty() || accounts.len() > 1;
+    let has_facts = ctx_tokens.is_some() || !windows.is_empty() || accounts.len() > 1;
     let has_settings = !efforts.is_empty() || has_fast || has_ultra || params.is_some();
     rsx! {
         div { class: "mp-card", onclick: move |e| e.stop_propagation(),
+            // Lary's grain in the corner (the picker's script draws it).
+            div { class: "mc-dither" }
             div { class: "mc-head",
                 span { class: "lg", if let Some(svg) = logo { Logo { svg, size: 18 } } else { Icon { i: I::Sparkle, size: 17, stroke: 1.5 } } }
-                div { class: "mc-title",
-                    span { class: "nm", "{title}" }
-                    span { class: "sub", "{sub}" }
-                }
-                if using { span { class: "mc-using", title: "In use in this chat", Icon { i: I::Check, size: 13 } } }
+                span { class: "nm", "{title}" }
+                if !note.is_empty() { span { class: "note", "{note}" } }
             }
             if has_facts {
                 div { class: "mc-facts",
@@ -2262,12 +2297,6 @@ fn ModelCard(
                         if let Some(t) = ctx_tokens {
                             div { class: "mc-fact", span { class: "k", "Context" } span { class: "v", "{lary_core::models::tokens_short(t)}" } }
                         }
-                    }
-                    if let Some(t) = out_tokens {
-                        div { class: "mc-fact", span { class: "k", "Output" } span { class: "v", "{lary_core::models::tokens_short(t)}" } }
-                    }
-                    if let Some(p) = price {
-                        div { class: "mc-fact", title: "Per million tokens, in / out", span { class: "k", "Price" } span { class: "v", "{p}" } }
                     }
                     for w in windows {
                         {
@@ -2317,12 +2346,6 @@ fn ModelCard(
                         div { class: "mc-label",
                             span { "Reasoning" }
                             span { class: "v", {sel_effort.as_deref().map(lary_agents::models::effort_label).unwrap_or_default()} }
-                            if using && chosen_effort {
-                                button { class: "mc-reset", title: "Back to the agent's own default",
-                                    onclick: move |_| oneffort.call((None, sel_fast)),
-                                    Icon { i: I::Undo, size: 12 }
-                                }
-                            }
                         }
                         EffortSlider { efforts: efforts.clone(), selected: sel_effort.clone(), onpick: set_effort }
                     }
@@ -2355,9 +2378,14 @@ fn ModelCard(
                 }
             }
             if model.is_some() {
-                button { class: if starred { "mc-fav on" } else { "mc-fav" }, onclick: star,
-                    Icon { i: I::Star, size: 14, stroke: 1.5 }
-                    span { if starred { "Remove from favorites" } else { "Add to favorites" } }
+                // A favorite says its place among them; pressing it again takes
+                // it out.
+                div { class: "mc-foot",
+                    button { class: if fav_at.is_some() { "mc-fav on" } else { "mc-fav" }, onclick: star,
+                        title: if fav_at.is_some() { "In your favorites (press to take it out)" } else { "Keep it at the top of the list" },
+                        "Favorite"
+                        if let Some(n) = fav_at { span { class: "n", "{n}" } }
+                    }
                 }
             }
         }
@@ -2374,12 +2402,13 @@ fn EffortSlider(efforts: Vec<String>, selected: Option<String>, onpick: EventHan
     let at = |i: usize| if n > 1 { i as f64 / (n - 1) as f64 } else { 1.0 };
     rsx! {
         div { class: "mc-slider", role: "slider", "aria-valuenow": "{idx}", "aria-valuemax": "{n - 1}", style: "--p: {at(idx):.4};",
-            div { class: "fill" }
+            // Under the fill: it covers and uncovers them as it moves.
             div { class: "ticks",
                 for i in 0..n {
-                    span { key: "{i}", class: if i <= idx { "tick under" } else { "tick" }, style: "--t: {at(i):.4};" }
+                    span { key: "{i}", class: "tick", style: "--t: {at(i):.4};" }
                 }
             }
+            div { class: "fill" }
             div { class: "knob" }
             div { class: "stops",
                 for (i, e) in efforts.iter().cloned().enumerate() {
@@ -2417,12 +2446,11 @@ fn PickRowItem(agent: AgentKind, row: PickRow, checked: bool, onpick: EventHandl
             onclick: move |_| onpick.call(()),
             onmouseenter: move |_| onhover.call(()),
             onfocus: move |_| onhover.call(()),
-            span { class: "lg", if let Some(svg) = mlogo { Logo { svg, size: 16 } } else { Icon { i: I::Sparkle, size: 15, stroke: 1.5 } } }
+            span { class: "lg", if let Some(svg) = mlogo { Logo { svg, size: 17 } } else { Icon { i: I::Sparkle, size: 16, stroke: 1.5 } } }
             span { class: "mp-name",
                 span { class: "mp-label", "{row.label}" }
                 if !row.note.is_empty() { span { class: "mp-note", "{row.note}" } }
             }
-            if !row.meta.is_empty() { span { class: "mp-meta", "{row.meta}" } }
             span { class: "check", style: if checked { "visibility: visible;" } else { "visibility: hidden;" }, Icon { i: I::Check, size: 13 } }
         }
     }

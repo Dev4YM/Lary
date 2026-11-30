@@ -5,6 +5,12 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.57 — 2026-11-30
+
+### Fixed
+
+- Split into widgets, the side panel can be sized again: drag the line beside it (kept)
+- Big chats stay quick and light: switching between widgets no longer draws both chats again (from about 3 s to a few ms), a chat opened into a widget starts fresh, a closed edit card draws only the lines in sight, long diffs show their first 300 lines (the rest on Show more) and only small ones open by themselves, a subagent's screenshots and long outputs stay out of the chat's view (its tab shows them), and chats not in use give their memory back
 ## 0.1.56 — 2026-11-30
 
 ### New

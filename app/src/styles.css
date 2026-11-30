@@ -706,6 +706,9 @@ body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: non
 .pane .turn-nav { display: none; }
 .pane.dim::after { content: ""; position: absolute; inset: 0; z-index: 20; pointer-events: none; background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .pane-head { gap: 4px; }
+/* The side panel's button at the window's right edge sits over the top
+   right widget's head while the panel is shut: that head keeps room for it. */
+.agent-body.panes-on:not(.panel-open) .pane.top-right > .main-head { padding-right: 46px; }
 .app.side-closed:not(.sidebar-right) .pane.first > .main-head { padding-left: 42px; }
 .pick-title { padding-left: 6px; font-size: var(--ui-sm); color: var(--fg-2); }
 .pick-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; width: 100%; max-width: 420px; margin: 0 auto; padding: 18px 16px; }
@@ -715,6 +718,7 @@ body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: non
 .pick-row .t { flex: 1; min-width: 0; }
 .pick-row .when { flex-shrink: 0; font-size: var(--ui-xs); color: var(--fg-3); }
 .pick-empty { padding: 24px 0; text-align: center; font-size: var(--ui-sm); color: var(--fg-3); }
+.right-pane .rp-empty { padding: 40px 24px; text-align: center; font-size: var(--ui-sm); color: var(--fg-3); }
 .chat-pane, .chat-pane.full, .chat-pane.split { background: var(--pane); border-right: none; }
 .tools-col { width: 220px; flex-shrink: 0; padding: 6px 16px 0 8px; display: flex; flex-direction: column; gap: 2px; }
 .tools-col .h { font-size: var(--ui-sm); color: var(--fg-3); padding: 0 8px 6px; }

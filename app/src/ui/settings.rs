@@ -6,7 +6,7 @@ use lary_core::{
     agent::catalog, config::CustomAgent, secrets, Account, AccountAuth, AgentKind, Protocol, RunMode, SessionMode,
 };
 
-use super::{AgentGlyph, DragRegion, Kbd, Toggle};
+use super::{AgentGlyph, Kbd, Toggle};
 use crate::icons::{Icon, I};
 use crate::state::{store, use_app, Modal, SettingsTab, View};
 
@@ -90,7 +90,7 @@ pub fn SettingsNav() -> Element {
 pub fn SettingsView(tab: SettingsTab) -> Element {
     rsx! {
         div { class: "main-head",
-            DragRegion {}
+            div { class: "grow" }
         }
         div { class: "settings",
             div { class: "settings-body",

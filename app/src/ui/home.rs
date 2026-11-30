@@ -8,7 +8,7 @@ use crate::state::use_app;
 
 use super::chat::{DropZones, TabStrip};
 use super::composer::Composer;
-use super::{DragRegion, SidebarToggle};
+use super::SidebarToggle;
 
 #[component]
 pub fn Home() -> Element {
@@ -28,7 +28,7 @@ pub fn Home() -> Element {
         div { class: "main-head",
             SidebarToggle {}
             TabStrip {}
-            DragRegion {}
+            div { class: "grow" }
         }
         DropZones { target: None }
         div { class: if has_bg { "home has-bg" } else { "home" }, style: "{vars}",

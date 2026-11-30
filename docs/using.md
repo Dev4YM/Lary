@@ -61,11 +61,12 @@ right-click its tab for the tab's menu.
   focus it (its first press only focuses; scrolling works as it is), then
   type, answer or act in it. Typing anywhere goes to the chat in focus.
 - Drag the lines between widgets to size them.
-- The side panel's button is on the top right widget. The panel stays open
-  as focus moves and shows the chat in focus's details (or its empty
-  state).
+- The side panel is one for all the widgets: its button stays at the
+  window's right edge, and open or shut, it is so for every chat. It shows
+  the chat in focus's details (or its empty state).
 - Every chat on screen is marked open in the sidebar. Opening another chat
-  from the sidebar puts it in the widget in focus.
+  from the sidebar puts it in the widget in focus; press an empty widget to
+  focus it, and the next chat you open goes there.
 
 **Drag and drop.** Drag a chat from the sidebar or a tab onto the chat
 area:
@@ -190,9 +191,11 @@ area:
 
 ## The side panel
 
-"On ‹project›" lists **Changes · Browser · Terminal · Files**. Each chat
-keeps its own panel. A chat that has none yet starts with it closed, on
-the tabs you had; nothing opens it but you, or an agent using the browser.
+"On ‹project›" lists **Changes · Browser · Terminal · Files**. The panel is
+one for every chat: open or shut, with the same tabs, it shows the chat on
+screen (in focus, side by side), and its empty state where that chat has
+nothing to show. Nothing opens it but you, or an agent using the browser in
+the chat on screen.
 Beside the chat it's never narrower than its tools need (wider on a wide
 window: the chat gives way first), and its tabs scroll sideways when they
 don't fit, with the mouse wheel too. The button at its top right merges it
@@ -322,9 +325,10 @@ picked meanwhile); one that can't be opened leaves you where you were,
 with the reason and a mark on its row.
 
 Whether Lary was closed, updated or stopped, it comes back on the same
-chat, with each chat's tabs, side panel (browser pages, terminals
-with their recent output, open files, the commit message being typed),
-scroll position, queued and half-typed messages, the sidebar's state, the
+chat, with each chat's tabs, the side panel, each chat's browser pages,
+terminals with their recent output, open files and the commit message
+being typed, scroll position, queued and half-typed messages, the
+sidebar's state, the chats side by side, the
 cards and groups left open or folded, and the searches and filters of
 every page. A chat is written to disk as soon as its agent rests, and
 every running chat once more as Lary closes, so an agent's last words

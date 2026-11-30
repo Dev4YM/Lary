@@ -13,7 +13,7 @@ use lary_formats::ExportFormat;
 use super::composer::Composer;
 use super::right::RightPane;
 use super::transcript::Transcript;
-use super::{open_tool, AgentGlyph, Dropdown, DragRegion, MenuItem, SidebarToggle};
+use super::{open_tool, AgentGlyph, Dropdown, MenuItem, SidebarToggle};
 use crate::icons::{Icon, I};
 use crate::state::{use_app, use_ui, ChatTab, Modal, Panes, RightTab, TabCtx, View};
 
@@ -608,7 +608,7 @@ fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
             } else {
                 TabStrip {}
             }
-            DragRegion {}
+            div { class: "grow" }
             if let Some((number, url, repo)) = h.pr.clone() {
                 button { class: "head-link", title: "{repo} · {url}", onclick: move |_| { let _ = open::that(&url); },
                     Icon { i: I::PullRequest, size: 13 }
@@ -685,20 +685,37 @@ const INPUT_IDS: [&str; 4] = ["composer-input", "composer-input-2", "composer-in
 /// The chat area split into widgets: each a chat (the one in focus as it
 /// is, the others greyed a little, a first click focusing them) or a place
 /// to choose one, the lines between them dragged to size them; the side
-/// panel beside them all, open or not as it was, on the chat in focus.
+/// panel beside them all (one for all, open or shut for all), on the chat in
+/// focus.
 #[component]
 fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
     let right_open = use_ui(|u| u.right_open)();
+    // An empty widget pressed is in focus instead of the chat.
+    let pick = use_ui(|u| u.pane_focus.clone())().filter(|k| tree.has(k));
+    let chat = active.clone();
+    let active = pick.clone().unwrap_or(active);
     let order = tree.keys();
     let top_right = tree.top_right();
     rsx! {
-        div { class: "agent-frame",
-            div { class: "agent-body panes-on",
+        // The side panel is one for all the widgets, shown or not for all;
+        // its button sits at the window's right edge (over the panel's
+        // head when it's open), as beside one chat.
+        div { class: "agent-frame with-toggle",
+            PanelToggle {}
+            div { class: if right_open { "agent-body panes-on panel-open" } else { "agent-body panes-on" },
                 div { class: "panes-area",
                     PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order }
                 }
                 if right_open {
-                    RightPane { id: active.clone() }
+                    if pick.is_some() {
+                        // An empty widget in focus: the panel's empty state.
+                        div { class: "right-pane",
+                            div { class: "rp-head", div { class: "grow" } }
+                            div { class: "rp-body", div { class: "rp-empty", "Choose a chat to see its details here." } }
+                        }
+                    } else {
+                        RightPane { id: chat.clone() }
+                    }
                 }
             }
         }
@@ -732,7 +749,7 @@ fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_
             let key = format!("pick:{n}");
             let i = order.iter().position(|k| *k == key).unwrap_or(0);
             rsx! {
-                PickWidget { key: "{key}", pick: key.clone(), first: i == 0, top_right: top_right.as_deref() == Some(key.as_str()) }
+                PickWidget { key: "{key}", pick: key.clone(), active: active == key, first: i == 0, top_right: top_right.as_deref() == Some(key.as_str()) }
             }
         }
     }
@@ -742,10 +759,10 @@ fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_
 #[component]
 fn ChatWidget(id: String, active: bool, first: bool, top_right: bool, input_id: &'static str, sub: Option<String>) -> Element {
     // Not in focus: greyed a little (`dim`), a first press focusing it.
-    let cls = format!("pane chat-col{}{}", if active { " active" } else { " preview dim" }, if first { " first" } else { "" });
+    let cls = format!("pane chat-col{}{}{}", if active { " active" } else { " preview dim" }, if first { " first" } else { "" }, if top_right { " top-right" } else { "" });
     rsx! {
         div { class: "{cls}", "data-session": "{id}", "data-pane": "{id}",
-            WidgetHeader { id: id.clone(), top_right }
+            WidgetHeader { id: id.clone() }
             ChatColumn { id: id.clone(), input_id }
             if let Some(tool) = sub {
                 div { key: "{tool}", class: "sub-layer",
@@ -781,10 +798,9 @@ fn WidgetMenuItems(pane: String, chat: bool, menu: Signal<bool>) -> Element {
 }
 
 /// A widget's header: its chat's tab (right-click for the tab's menu,
-/// double-click to rename), the "⋯" menu for the widget and the chat, and on
-/// the top right widget the side panel's button.
+/// double-click to rename) and the "⋯" menu for the widget and the chat.
 #[component]
-fn WidgetHeader(id: String, top_right: bool) -> Element {
+fn WidgetHeader(id: String) -> Element {
     let mut app = use_app();
     let id_m = id.clone();
     let info = use_memo(move || app.sessions.read().iter().find(|s| s.id == id_m).map(|s| (s.title.clone(), s.agent.clone(), s.pinned, s.archived)));
@@ -809,7 +825,7 @@ fn WidgetHeader(id: String, top_right: bool) -> Element {
                 }
                 span { class: "t", dir: "auto", "{title}" }
             }
-            DragRegion {}
+            div { class: "grow" }
             div { class: "menu-anchor",
                 button { class: "icon-btn", title: "Widget and chat", onclick: { let mut menu = menu; move |_| menu.set(true) }, Icon { i: I::More, size: 16 } }
                 Dropdown { open: menu, up: false, right: true,
@@ -822,27 +838,6 @@ fn WidgetHeader(id: String, top_right: bool) -> Element {
                     MenuItem { label: "Delete".to_string(), icon: Some(I::Trash), danger: true, onclick: { let mut menu = menu; move |_| { menu.set(false); app.ui.write().modal = Some(Modal::ConfirmDelete(i7.clone())); } } }
                 }
             }
-            if top_right {
-                WidgetPanelToggle {}
-            }
-        }
-    }
-}
-
-/// The side panel's button in a widget's header: the panel stays open as
-/// focus moves, showing the chat in focus's details (or its empty state).
-#[component]
-fn WidgetPanelToggle() -> Element {
-    let mut app = use_app();
-    let open = use_ui(|u| u.right_open)();
-    rsx! {
-        button { class: if open { "icon-btn on" } else { "icon-btn" },
-            title: if open { "Hide side panel (Ctrl+Shift+J)" } else { "Show side panel (Ctrl+Shift+J)" },
-            onclick: move |_| {
-                app.ui.write().right_open = !open;
-                app.update_config(|c| c.settings.right_panel_open = !open);
-            },
-            Icon { i: I::PanelRight, size: 16, stroke: 1.5 }
         }
     }
 }
@@ -850,25 +845,23 @@ fn WidgetPanelToggle() -> Element {
 /// A widget waiting for its chat: the recent ones not on screen, one click
 /// each; its "⋯" menu splits or closes it.
 #[component]
-fn PickWidget(pick: String, first: bool, top_right: bool) -> Element {
+fn PickWidget(pick: String, active: bool, first: bool, top_right: bool) -> Element {
     let app = use_app();
     let shown = app.panes.read().as_ref().map(|p| p.chats()).unwrap_or_default();
     let recent: Vec<lary_core::SessionSummary> = app.sessions.read().iter().filter(|s| !s.archived && !shown.contains(&s.id)).take(9).cloned().collect();
     let menu = use_signal(|| false);
     rsx! {
-        // Never in focus: greyed like a chat that isn't, its list ready to click.
-        div { class: if first { "pane pick dim first" } else { "pane pick dim" }, "data-pane": "{pick}",
+        // Greyed like a chat not in focus until pressed (its list clicks at
+        // once); in focus, a chat opened from the sidebar comes here.
+        div { class: format!("pane pick{}{}{}", if active { " active" } else { " dim" }, if first { " first" } else { "" }, if top_right { " top-right" } else { "" }), "data-pane": "{pick}",
             div { class: "main-head pane-head split-head",
                 span { class: "pick-title", "Choose a chat" }
-                DragRegion {}
+                div { class: "grow" }
                 div { class: "menu-anchor",
                     button { class: "icon-btn", title: "Widget", onclick: { let mut menu = menu; move |_| menu.set(true) }, Icon { i: I::More, size: 16 } }
                     Dropdown { open: menu, up: false, right: true,
                         WidgetMenuItems { pane: pick.clone(), chat: false, menu }
                     }
-                }
-                if top_right {
-                    WidgetPanelToggle {}
                 }
             }
             div { class: "pick-body",

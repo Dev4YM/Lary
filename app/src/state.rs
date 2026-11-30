@@ -351,6 +351,9 @@ pub enum Modal {
 pub struct Ui {
     pub sidebar_open: bool,
     pub right_open: bool,
+    /// An empty widget in focus (`pick:<n>`) instead of the chat shown: a
+    /// chat opened from the sidebar goes into it.
+    pub pane_focus: Option<String>,
     /// The chat and the side panel are one, with one row of tabs.
     pub merged: bool,
     /// Merged: the chat shown (else the panel's tab).
@@ -713,6 +716,7 @@ impl App {
         let ui = Ui {
             sidebar_open: true,
             right_open: cfg.settings.right_panel_open,
+            pane_focus: None,
             merged: cfg.settings.panel_merged,
             on_chat: true,
             right_tab: RightTab::Changes,
@@ -1061,9 +1065,10 @@ impl App {
         self.set_view(v);
     }
 
-    /// Show `v`. Each chat has a side panel and browser tabs of its own,
-    /// swapped in with it; leaving the new agent screen with a message in
-    /// it lists that message in the sidebar as a draft.
+    /// Show `v`. The side panel is one for every chat (open or shut, its
+    /// tabs), showing the chat shown; each chat's browser tabs are its own,
+    /// swapped in with it. Leaving the new agent screen with a message in it
+    /// lists that message in the sidebar as a draft.
     pub fn set_view(mut self, v: View) {
         if let Some(id) = v.session_id().filter(|id| !self.is_loaded(id)).map(String::from) {
             return self.load_then(&id, move |app| app.set_view(v), |_| {});
@@ -1074,12 +1079,7 @@ impl App {
         };
         let new = v.session_id().map(String::from);
         if old != new {
-            if let Some(o) = &old {
-                crate::keep::set_panel(o, crate::keep::Panel::of(&self.ui.peek()));
-            }
             if let Some(n) = &new {
-                let panel = crate::keep::panel(n).unwrap_or_else(|| crate::keep::Panel::fresh(&self.ui.peek()));
-                panel.apply(&mut self.ui.write());
                 crate::browser_host::set_owner(n);
             }
             self.swap_edit(new.as_deref());
@@ -1493,6 +1493,9 @@ impl App {
     /// chat shown alone. A chat closed in focus hands focus to another.
     pub fn close_pane(mut self, key: &str) {
         let Some(p) = self.panes.peek().clone() else { return };
+        if self.ui.peek().pane_focus.as_deref() == Some(key) {
+            self.ui.write().pane_focus = None;
+        }
         let rest = p.take(key);
         let left = rest.as_ref().map(|r| r.chats()).unwrap_or_default();
         self.panes.set(rest.filter(|r| r.count() > 1));
@@ -1517,8 +1520,17 @@ impl App {
             };
         }
         if p.put(key, Panes::Chat(id.to_string())) {
+            self.ui.write().pane_focus = None;
             self.panes.set(Some(p));
             self.navigate(View::Agent(id.to_string()));
+        }
+    }
+
+    /// An empty widget in focus (pressed): the chats greyed, the sidebar's
+    /// next chat going into it.
+    pub fn focus_pick(mut self, key: &str) {
+        if self.panes.peek().as_ref().is_some_and(|p| p.has(key)) && self.ui.peek().pane_focus.as_deref() != Some(key) {
+            self.ui.write().pane_focus = Some(key.to_string());
         }
     }
 
@@ -1685,6 +1697,10 @@ impl App {
         // Split into widgets: a chat in one is focused; another takes the
         // place of the chat in focus.
         let (panes, cur) = (self.panes.peek().clone(), self.current_id());
+        let pick = self.ui.write().pane_focus.take().filter(|k| panes.as_ref().is_some_and(|p| p.has(k)));
+        if let Some(k) = pick.filter(|_| !panes.as_ref().is_some_and(|p| p.has(id))) {
+            return self.fill_pane(&k, id);
+        }
         if let (Some(mut p), Some(cur)) = (panes, cur) {
             if !p.has(id) && p.put(&cur, Panes::Chat(id.to_string())) {
                 self.panes.set(Some(p));
@@ -1909,16 +1925,12 @@ impl App {
                             _ => {}
                         }
                         match e {
-                            // The agent's browser opens as a regular tab of its
-                            // chat's panel: now, or when the chat is next shown.
+                            // The agent's browser opens as a tab of the side
+                            // panel when its chat is the one shown.
                             AgentEvent::ToolStart { tool } if !browsing && is_browser_tool(tool) => {
                                 browsing = true;
                                 if app.current_id().as_deref() == Some(id.as_str()) {
                                     app.ui.write().open_panel(RightTab::Browser, true);
-                                } else {
-                                    let mut p = crate::keep::panel(&id).unwrap_or_else(|| crate::keep::Panel::fresh(&app.ui.peek()));
-                                    p.show(RightTab::Browser);
-                                    crate::keep::set_panel(&id, p);
                                 }
                             }
                             AgentEvent::Permission { request } => {

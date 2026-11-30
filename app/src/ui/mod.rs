@@ -53,13 +53,18 @@ pub fn Root() -> Element {
     crate::notify::track_window();
     crate::notify::use_tray(move || app.new_agent());
 
-    // Each chat's side panel, kept as it changes (see `App::set_view`).
+    // The side panel, one for every chat: as it was last time, and kept as
+    // it changes (open or shut, its tabs).
+    use_hook(move || {
+        if let Some(p) = crate::keep::panel(crate::keep::WINDOW) {
+            let mut app = app;
+            p.apply(&mut app.ui.write());
+        }
+    });
     let panel = use_ui(|u| (u.right_open, u.right_tab, u.right_tabs.clone()));
     use_effect(move || {
         let (open, tab, tabs) = panel();
-        if let Some(id) = app.view.read().session_id() {
-            crate::keep::set_panel(id, crate::keep::Panel { open, tab, tabs });
-        }
+        crate::keep::set_panel(crate::keep::WINDOW, crate::keep::Panel { open, tab, tabs });
     });
     // The new agent screen's picks, kept with its message.
     use_effect(move || crate::keep::set_draft(&app.draft.read()));
@@ -195,13 +200,6 @@ pub fn Root() -> Element {
         let ed = app.editing.read();
         if let (Some(_), Some(chat)) = (&ed.msg, &ed.session) {
             crate::keep::set_value(chat, "edit", &Some(crate::state::EditState { confirm: None, ..ed.clone() }));
-        }
-    });
-    // The side panel of the chat shown, as it is now (not only once left).
-    let panel = use_memo(move || app.view.read().session_id().map(|id| (id.to_string(), crate::keep::Panel::of(&app.ui.read()))));
-    use_effect(move || {
-        if let Some((id, p)) = panel() {
-            crate::keep::set_panel(&id, p);
         }
     });
     use_effect(move || {
@@ -769,7 +767,8 @@ pub fn Root() -> Element {
                 if (!typable && !pressed && !open) {
                   // The chat in focus's box (split into widgets: the one in
                   // focus, never a greyed one).
-                  const box = [document.querySelector('.pane.active .composer textarea.c-text'), document.getElementById('composer-input')].find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly);
+                  const act = document.querySelector('.pane.active');
+                  const box = [act ? act.querySelector('.composer textarea.c-text') : document.getElementById('composer-input')].find(x => x && x.getClientRects().length && !x.disabled && !x.readOnly);
                   // Focused now, the key's letter lands in it.
                   if (box) { box.focus(); const n = box.value.length; box.setSelectionRange(n, n); }
                 }
@@ -868,10 +867,13 @@ pub fn Root() -> Element {
                   addEventListener('mousemove', move, true); addEventListener('mouseup', up, true);
                   return;
                 }
-                const pane = t.closest('.pane.preview');
-                if (!pane || !pane.dataset.pane) return;
+                // A widget not in focus: focused. A greyed chat's first press
+                // does nothing else (its header's buttons work at once); an
+                // empty widget's list clicks at once.
+                const pane = t.closest('.pane');
+                if (!pane || !pane.dataset.pane || pane.classList.contains('active')) return;
                 dioxus.send({ t: 'pane-focus', id: pane.dataset.pane });
-                if (!t.closest('.pane-head')) { e.preventDefault(); e.stopPropagation(); }
+                if (pane.classList.contains('preview') && !t.closest('.pane-head')) { e.preventDefault(); e.stopPropagation(); }
               }, true);
             }
             // Paste images / files / long text into the composer.
@@ -1462,7 +1464,10 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         // A greyed widget pressed: its chat in focus.
         Some("pane-focus") => {
             if let Some(id) = v["id"].as_str() {
-                if !id.starts_with("pick:") {
+                if id.starts_with("pick:") {
+                    app.focus_pick(id);
+                } else {
+                    app.ui.write().pane_focus = None;
                     app.open_session(id);
                 }
             }
@@ -1777,7 +1782,7 @@ fn PageFrame(children: Element) -> Element {
     rsx! {
         div { class: "main-head",
             SidebarToggle {}
-            DragRegion {}
+            div { class: "grow" }
         }
         div { style: "flex: 1; min-height: 0; overflow-y: auto;", {children} }
     }

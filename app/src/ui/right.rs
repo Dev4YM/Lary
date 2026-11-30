@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use lary_agents::git::{self, FileStatus, PullRequest, RepoStatus};
 use lary_core::{lsf::short_path, Environment, FileDiff};
 
-use super::{DragRegion, Dropdown, MenuItem};
+use super::{Dropdown, MenuItem};
 use crate::icons::{Icon, I};
 use crate::state::{use_app, RightTab};
 
@@ -40,7 +40,7 @@ pub fn RightPane(id: String) -> Element {
         div { class: "right-pane",
             div { class: "rp-head",
                 PanelTabs { id: id.clone() }
-                DragRegion {}
+                div { class: "grow" }
                 button { class: "icon-btn", title: "Merge with the chat: one row of tabs, the chat first",
                     onclick: move |_| set_merged(app, true),
                     Icon { i: I::Combine, size: 15, stroke: 1.5 }

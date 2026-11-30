@@ -137,8 +137,24 @@ class Turn:
         pause(0.5)
         self.result(tid, f"The file {path} has been updated.", {"filePath": path, "structuredPatch": hunks(before, after), "originalFile": before})
 
-    def write(self, path, content):
-        tid = self.tool("Write", {"file_path": path, "content": content})
+    def write(self, path, content, seconds=0.0):
+        """A new file; with `seconds`, its content is streamed over that long
+        first, as Claude Code streams a tool call's input."""
+        args = {"file_path": path, "content": content}
+        if seconds:
+            tid, mid = self._id("toolu"), self._id("msg")
+            ev = lambda e: emit({"type": "stream_event", "session_id": SESSION, "parent_tool_use_id": None, "event": e})
+            ev({"type": "message_start", "message": {"id": mid, "role": "assistant", "model": MODEL, "content": []}})
+            ev({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": tid, "name": "Write", "input": {}}})
+            text = json.dumps(args)
+            step = max(1, len(text) // 60)
+            for i in range(0, len(text), step):
+                ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": text[i:i + step]}})
+                pause(seconds / 60)
+            ev({"type": "content_block_stop", "index": 0})
+            self.assistant([{"type": "tool_use", "id": tid, "name": "Write", "input": args}], mid=mid)
+        else:
+            tid = self.tool("Write", args)
         pause(0.4)
         self.result(tid, f"File created successfully at: {path}", {"type": "create", "filePath": path, "content": content})
 
@@ -201,7 +217,7 @@ def webhooks_turn(cwd):
     tid = t.tool("TodoWrite", {"todos": [{"content": c, "status": s, "activeForm": c} for c, s in todos]})
     t.result(tid, "Todos have been modified successfully.")
     pause(0.4)
-    t.write(p("migrations/0042_processed_events.sql"), sample("processed_events.sql"))
+    t.write(p("migrations/0042_processed_events.sql"), sample("processed_events.sql"), seconds=4)
     t.edit(p("src/webhooks/stripe.rs"), sample("stripe_before.rs"), sample("stripe_after.rs"))
     t.edit(p("src/ledger/apply.rs"), sample("apply_before.rs"), sample("apply_after.rs"))
     t.say("The handler now claims the event id with `INSERT … ON CONFLICT DO NOTHING` inside the ledger transaction. A retry that "

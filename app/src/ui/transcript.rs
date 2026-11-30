@@ -1886,7 +1886,7 @@ fn ToolView(session_id: String, tool: ToolCall) -> Element {
     if tool.kind.is_mutation() && !tool.diffs.is_empty() && !tool.is_error {
         return rsx! {
             for (i, d) in tool.diffs.iter().enumerate() {
-                EditCard { key: "{i}", diff: d.clone(), running: is_running(&tool) }
+                EditCard { key: "{i}", diff: d.clone(), running: is_running(&tool), live_id: format!("{}:{i}", tool.id) }
             }
         };
     }
@@ -1896,26 +1896,39 @@ fn ToolView(session_id: String, tool: ToolCall) -> Element {
     }
 }
 
+/// Lines a preview shows while its edit is being written, once it's past a
+/// few: the newest at the foot of a window of one height (the finished
+/// card's), the older ones fading out at its top.
+const TAIL_ROWS: usize = 6;
+
+thread_local! {
+    /// The most lines each live preview (a tool call's diff) has had: past a
+    /// few, it's a window of one height until the edit is done, however its
+    /// lines come and go (partial input can briefly give fewer, or none and
+    /// the card is drawn again).
+    static LIVE_PEAK: std::cell::RefCell<std::collections::HashMap<String, usize>> = Default::default();
+}
+
 /// `▤ file.rs +10 -9` card with a few changed lines previewed underneath.
 #[component]
-fn EditCard(diff: FileDiff, running: bool) -> Element {
+fn EditCard(diff: FileDiff, running: bool, live_id: String) -> Element {
     let mut app = use_app();
     let mut open = use_signal(|| false);
     let name = std::path::Path::new(&diff.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(diff.path.clone());
     let mut lines = preview_lines(&diff);
-    // While it is being written, follow the newest lines.
-    if running && lines.len() > 4 {
-        lines.drain(..lines.len() - 4);
+    // While it is being written and past three lines, the newest lines in a
+    // window that doesn't change size as they arrive.
+    let tail = running
+        && !open()
+        && LIVE_PEAK.with(|m| {
+            let mut m = m.borrow_mut();
+            let peak = m.entry(live_id.clone()).or_insert(0);
+            *peak = (*peak).max(lines.len());
+            *peak > 3
+        });
+    if tail && lines.len() > TAIL_ROWS {
+        lines.drain(..lines.len() - TAIL_ROWS);
     }
-    // Once the preview has grown, it keeps its height: partial input can
-    // briefly give fewer lines, which would make the card jump.
-    let peak = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0usize)));
-    let pad = if running {
-        peak.set(peak.get().max(lines.len()));
-        peak.get() - lines.len()
-    } else {
-        0
-    };
     let path = diff.path.clone();
     // Colored by the file's language (the lines are read as one piece so
     // strings and comments that span lines stay right).
@@ -1940,11 +1953,8 @@ fn EditCard(diff: FileDiff, running: bool) -> Element {
                     if diff.removed > 0 { span { class: "del cnt", style: "--n: {diff.removed};", "aria-label": "-{diff.removed}" } }
                 }
             }
-            if !lines.is_empty() || pad > 0 {
-                div { class: if open() { "preview open" } else { "preview" }, onclick: move |_| open.toggle(),
-                    for i in 0..pad {
-                        div { key: "pad{i}", class: "pv-line ctx", "\u{a0}" }
-                    }
+            if !lines.is_empty() || tail {
+                div { class: if open() { "preview open" } else if tail { "preview tail" } else { "preview" }, onclick: move |_| open.toggle(),
                     for (i, ((k, t), html)) in lines.into_iter().zip(colored).enumerate() {
                         if let Some(h) = html {
                             div { key: "{i}", class: "pv-line {k}", dangerous_inner_html: "{h}" }

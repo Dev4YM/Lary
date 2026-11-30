@@ -1487,6 +1487,11 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .tool-card pre { font-size: var(--fs-out, 11px); line-height: var(--lh-out, 17px); }
 .tool-card .cmd { font-size: var(--fs-out, 11px); line-height: var(--lh-out, 17px); }
 .tool-card .preview { font-size: var(--fs-out, 11px); line-height: var(--lh-out, 17px); max-height: calc(var(--lh-out, 17px) * 5 + 7px); }
+/* An edit being written, past three lines: a window of the finished card's
+   height on its newest lines, the latest at the foot, fully shown, the
+   older ones fading out at the top. Lines arriving never resize it. */
+.tool-card .preview.tail { height: calc(var(--lh-out, 17px) * 5 + 7px); display: flex; flex-direction: column; justify-content: flex-end; }
+.tool-card .preview.tail::after { top: 0; bottom: auto; background: linear-gradient(var(--card), transparent); }
 .diff-body { font-size: var(--fs-diff, 11.5px); line-height: var(--lh-diff, 19px); }
 .reasoning-text { font-size: var(--fs-note, 12px); line-height: var(--lh-note, 19px); }
 .thinking-row { font-size: var(--fs-note, 12px); }

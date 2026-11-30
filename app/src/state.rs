@@ -360,6 +360,9 @@ pub struct Ui {
     /// A widget over the whole chat area (full screen), the others kept as
     /// they are until it's out again.
     pub pane_full: Option<String>,
+    /// Split into widgets with the side panel open: the widgets' share of
+    /// the width (the panel has the rest), as dragged.
+    pub panel_at: f64,
     /// The side panel's active tab (`Home` when none is open).
     pub right_tab: RightTab,
     pub right_tabs: Vec<PanelTab>,
@@ -715,6 +718,7 @@ impl App {
             pane_focus: None,
             panel_full: false,
             pane_full: None,
+            panel_at: crate::keep::value::<f64>(crate::keep::WINDOW, "panes.panel").filter(|a| (0.2..=0.9).contains(a)).unwrap_or(0.62),
             right_tab: RightTab::Changes,
             right_tabs: vec![PanelTab { tab: RightTab::Changes, preview: false }],
             palette_open: false,

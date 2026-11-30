@@ -768,7 +768,7 @@ const INPUT_IDS: [&str; 4] = ["composer-input", "composer-input-2", "composer-in
 /// focus.
 #[component]
 fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
-    let (right_open, panel_full) = use_ui(|u| (u.right_open, u.panel_full))();
+    let (right_open, panel_full, panel_at) = use_ui(|u| (u.right_open, u.panel_full, u.panel_at))();
     // A widget full screen, the others out of the way until it's out again.
     let full = use_ui(|u| u.pane_full.clone())().filter(|k| tree.has(k));
     let area = if full.is_some() { "panes-area has-full" } else { "panes-area" };
@@ -785,8 +785,13 @@ fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
         div { class: "agent-frame with-toggle",
             PanelToggle {}
             div { class: format!("agent-body panes-on{}{}", if right_open { " panel-open" } else { "" }, if right_open && panel_full { " panel-full" } else { "" }),
-                div { class: area,
+                style: "--panel-f: {1.0 - panel_at:.4};",
+                div { class: area, style: if right_open { format!("flex: {panel_at:.4} 1 0;") } else { String::new() },
                     PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order, full }
+                }
+                // Dragged, it sizes the side panel against the widgets.
+                if right_open && !panel_full {
+                    div { class: "pane-line panel-line", "data-path": "panel", title: "Drag to resize" }
                 }
                 if right_open {
                     if pick.is_some() {

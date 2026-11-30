@@ -748,6 +748,9 @@ select.input { cursor: pointer; padding-right: 4px; }
 .pane-line { flex: 0 0 1px; position: relative; z-index: 25; background: var(--border); transition: background var(--t-1) ease; }
 .pane-line::after { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; cursor: col-resize; }
 .pane-split.stacked > .pane-line::after { top: -4px; bottom: -4px; left: 0; right: 0; cursor: row-resize; }
+/* Split into widgets: the line beside the side panel (its edge) sizes it. */
+.agent-body.panes-on > .right-pane { flex: var(--panel-f, 0.38) 1 0; width: auto; }
+.agent-body.panes-on > .panel-line + .right-pane { border-left: 0; }
 .pane-line:hover, body.sizing-x .pane-line:hover, body.sizing-y .pane-line:hover { background: color-mix(in srgb, var(--accent-c, var(--blue)) 55%, var(--border)); }
 body.sizing-x, body.sizing-x * { cursor: col-resize !important; user-select: none; }
 body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: none; }

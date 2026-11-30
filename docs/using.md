@@ -71,8 +71,9 @@ right-click its tab for the tab's menu.
 - One widget is in focus; the others are greyed a little. Press one to
   focus it (its first press only focuses; scrolling works as it is), then
   type, answer or act in it. Typing anywhere goes to the chat in focus.
-- Drag the lines between widgets to size them. A widget's full screen
-  button puts it over the others, and back (the others stay as they are).
+- Drag the lines between widgets to size them, and the line beside the
+  side panel to size the panel (both kept). A widget's full screen button
+  puts it over the others, and back (the others stay as they are).
 - The side panel is one for all the widgets: its button stays at the
   window's right edge, and open or shut, it is so for every chat. It shows
   the chat in focus's details (or its empty state).

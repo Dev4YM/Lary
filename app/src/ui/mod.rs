@@ -970,14 +970,16 @@ pub fn Root() -> Element {
                 const line = t.closest('.pane-line');
                 if (line && e.button === 0) {
                   e.preventDefault();
-                  const split = line.parentElement, across = split.classList.contains('across');
+                  // The line beside the side panel sizes it against the widgets.
+                  const panel = line.classList.contains('panel-line');
+                  const split = line.parentElement, across = panel || split.classList.contains('across');
                   const sa = line.previousElementSibling, sb = line.nextElementSibling;
                   const r = split.getBoundingClientRect();
                   let at = null;
                   document.body.classList.add(across ? 'sizing-x' : 'sizing-y');
                   const move = (ev) => {
                     const f = across ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
-                    at = Math.min(0.85, Math.max(0.15, f));
+                    at = panel ? Math.min(0.85, Math.max(0.3, f)) : Math.min(0.85, Math.max(0.15, f));
                     sa.style.flex = at + ' 1 0'; sb.style.flex = (1 - at) + ' 1 0';
                   };
                   const up = () => {
@@ -1759,6 +1761,12 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
             }
         }
         // A line between widgets dragged: its split's new share.
+        // The line beside the side panel: the widgets' share, kept.
+        Some("pane-at") if v["path"].as_str() == Some("panel") => {
+            let at = v["at"].as_f64().unwrap_or(0.62).clamp(0.3, 0.85);
+            app.ui.write().panel_at = at;
+            crate::keep::set_value(crate::keep::WINDOW, "panes.panel", &at);
+        }
         Some("pane-at") => app.size_pane(v["path"].as_str().unwrap_or(""), v["at"].as_f64().unwrap_or(0.5)),
         // The Add to chat button over agent text: an object in the chat's box.
         Some("quote") => {

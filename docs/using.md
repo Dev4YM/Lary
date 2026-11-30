@@ -107,6 +107,12 @@ area:
   outputs) out of the chat's view (its tab shows it in full), and lets go
   of the memory of chats you aren't using (not on screen, in a tab,
   running, or among the last few you opened); they load again when opened.
+  Pictures a chat holds (an agent's screenshots, images) are files of their
+  own in Lary's folder (`media`, one file per picture), the chat keeping
+  where they are; the window loads each from disk as it's shown. A chat
+  saved before this loses its pictures from its file the first time it's
+  opened (they move, nothing is lost); pictures no chat refers to any more
+  go when chats are deleted for good.
 - A turn's steps show as they come; when the agent finishes, with its
   answer after its last step, they slide shut under "Worked for 16s", with
   the answer (and any error) below and 👍 👎, copy, fork and the time.
@@ -352,7 +358,8 @@ each agent's own configuration and tagged with the agents that use it.
   session, harness sessions in @), **Workspaces**,
   **Shortcuts** and **About** (version, update channel, release notes,
   and **Storage**: how much Lary takes on this computer, opening to a bar
-  and a list of what for (chats, deleted chats, attachments, the browser's
+  and a list of what for (chats, deleted chats, attachments, pictures in
+  chats, the browser's
   engine and data, the window's cache, agent accounts and runtimes,
   pictures, caches, updates, settings), each with its share and, under the
   pointer, its exact size).

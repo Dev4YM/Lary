@@ -16,6 +16,7 @@ mod live;
 mod logo;
 mod logos;
 mod markdown;
+mod media;
 mod models_sync;
 mod native_sessions;
 mod notify;

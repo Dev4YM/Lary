@@ -10,6 +10,8 @@
 //! imports.json           native session fingerprints already imported
 //! worktrees/             default location for agent worktrees
 //! accounts/<id>/         isolated config dirs for multi-account CLIs
+//! media/<hash>.<ext>     pictures chats hold (screenshots, images), one
+//!                        file each, the chats keeping where they are
 //! ```
 
 use std::collections::BTreeMap;
@@ -298,10 +300,29 @@ impl Store {
     pub fn load(&self, id: &str) -> Result<Session> {
         let p = self.session_path(id);
         let t = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        Ok(Session::from_jsonl(&t)?)
+        let mut s = Session::from_jsonl(&t)?;
+        drop(t);
+        // Pictures still inside its file (saved before they went to files of
+        // their own) go out now, once: the file is written again without them.
+        if self.move_media_out(&mut s.messages) {
+            if let Err(e) = atomic_write(&p, s.to_jsonl().as_bytes()) {
+                tracing::warn!("couldn't rewrite {} without its pictures: {e}", p.display());
+            }
+        }
+        Ok(s)
     }
 
     pub fn save(&self, session: &Session) -> Result<()> {
+        // Never a picture inside the file: one still inline goes to its own.
+        let light;
+        let session = if has_inline_media(&session.messages) {
+            let mut c = session.clone();
+            self.move_media_out(&mut c.messages);
+            light = c;
+            &light
+        } else {
+            session
+        };
         atomic_write(&self.session_path(&session.id), session.to_jsonl().as_bytes())?;
         let summary = session.summary();
         self.with_index(|m| {
@@ -314,7 +335,13 @@ impl Store {
     /// Save many sessions with a single index flush (bulk import).
     pub fn save_many(&self, sessions: &[Session]) -> Result<()> {
         for s in sessions {
-            atomic_write(&self.session_path(&s.id), s.to_jsonl().as_bytes())?;
+            if has_inline_media(&s.messages) {
+                let mut c = s.clone();
+                self.move_media_out(&mut c.messages);
+                atomic_write(&self.session_path(&s.id), c.to_jsonl().as_bytes())?;
+            } else {
+                atomic_write(&self.session_path(&s.id), s.to_jsonl().as_bytes())?;
+            }
         }
         self.with_index(|m| {
             for s in sessions {
@@ -438,6 +465,114 @@ impl Store {
         self.write_trash(&list)
     }
 
+    // -- pictures ----------------------------------------------------------
+    //
+    // A picture a chat holds (an agent's screenshot, an image it read, one
+    // pasted) past a few KB is a file of its own in `media/`, named by what's
+    // in it (the same picture twice is one file); the chat keeps where it
+    // is. So a chat full of screenshots is a small file, light in memory,
+    // and the window loads each picture from disk as it's shown.
+
+    pub fn media_dir(&self) -> PathBuf {
+        self.root.join("media")
+    }
+
+    /// Pictures held inline in `msgs` (in their parts, a tool's results, a
+    /// subagent's transcript) go to files of their own. Whether any did.
+    pub fn move_media_out(&self, msgs: &mut [crate::lsf::Message]) -> bool {
+        let mut moved = false;
+        for m in msgs.iter_mut() {
+            for p in m.parts.iter_mut() {
+                moved |= self.media_part(p);
+            }
+        }
+        moved
+    }
+
+    fn media_part(&self, p: &mut crate::lsf::Part) -> bool {
+        use crate::lsf::{MediaSource, Part};
+        match p {
+            Part::Image { mime, source } => {
+                let MediaSource::Base64 { data } = source else { return false };
+                if data.len() < MEDIA_INLINE_MAX {
+                    return false;
+                }
+                match self.write_media(data, mime.as_deref()) {
+                    Some(path) => {
+                        *source = MediaSource::Path { path };
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Part::Tool(t) => {
+                let mut moved = false;
+                for i in t.images.iter_mut() {
+                    moved |= self.media_part(i);
+                }
+                moved | self.move_media_out(&mut t.subagent)
+            }
+            _ => false,
+        }
+    }
+
+    /// A picture's file: written once (an existing one is the same picture).
+    fn write_media(&self, data: &str, mime: Option<&str>) -> Option<String> {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        let clean: String;
+        let data = if data.contains(['\n', '\r', ' ']) {
+            clean = data.chars().filter(|c| !c.is_whitespace()).collect();
+            clean.as_str()
+        } else {
+            data
+        };
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        let name: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let ext = match mime.unwrap_or("") {
+            m if m.contains("jpeg") || m.contains("jpg") => "jpg",
+            m if m.contains("webp") => "webp",
+            m if m.contains("gif") => "gif",
+            m if m.contains("png") => "png",
+            _ => sniff_image(&bytes),
+        };
+        let path = self.media_dir().join(format!("{name}.{ext}"));
+        if !path.exists() {
+            atomic_write(&path, &bytes).ok()?;
+        }
+        Some(path.to_string_lossy().to_string())
+    }
+
+    /// Pictures no chat (nor a deleted one, still restorable) refers to any
+    /// more go; one written in the last hour stays (a chat may be about to
+    /// be saved with it).
+    pub fn sweep_media(&self) {
+        let Ok(rd) = std::fs::read_dir(self.media_dir()) else { return };
+        let files: Vec<_> = rd.flatten().collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut used = std::collections::HashSet::new();
+        for dir in [self.sessions_dir(), self.trash_dir()] {
+            let Ok(rd) = std::fs::read_dir(dir) else { continue };
+            for e in rd.flatten() {
+                if !e.path().to_string_lossy().ends_with(LSF_EXT_JSONL) {
+                    continue;
+                }
+                let Ok(t) = std::fs::read_to_string(e.path()) else { return };
+                media_names(&t, &mut used);
+            }
+        }
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for e in files {
+            let stem = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let recent = e.metadata().and_then(|m| m.modified()).map(|t| t > hour_ago).unwrap_or(true);
+            if !used.contains(&stem) && !recent {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     // -- import fingerprints ------------------------------------------------
 
     fn with_imports<R>(&self, f: impl FnOnce(&mut BTreeMap<String, ImportRecord>) -> R) -> R {
@@ -469,6 +604,46 @@ impl Store {
         let snapshot = self.with_imports(|m| m.clone());
         if let Ok(t) = serde_json::to_string(&snapshot) {
             let _ = atomic_write(&self.root.join("imports.json"), t.as_bytes());
+        }
+    }
+}
+
+/// A picture held inline past this (base64 characters) goes to a file of
+/// its own; a small one (an icon) stays in the chat.
+const MEDIA_INLINE_MAX: usize = 16 * 1024;
+
+/// Whether `msgs` hold a picture inline that should be a file of its own.
+fn has_inline_media(msgs: &[crate::lsf::Message]) -> bool {
+    use crate::lsf::{MediaSource, Part};
+    fn part(p: &Part) -> bool {
+        match p {
+            Part::Image { source: MediaSource::Base64 { data }, .. } => data.len() >= MEDIA_INLINE_MAX,
+            Part::Tool(t) => t.images.iter().any(part) || has_inline_media(&t.subagent),
+            _ => false,
+        }
+    }
+    msgs.iter().any(|m| m.parts.iter().any(part))
+}
+
+/// The kind of picture `bytes` are, by their first bytes.
+fn sniff_image(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xFF, 0xD8, ..] => "jpg",
+        [b'G', b'I', b'F', ..] => "gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+        _ => "png",
+    }
+}
+
+/// The pictures (their file names, without extension) a chat's text refers
+/// to: `media` then a separator, then 32 hex digits.
+fn media_names(text: &str, out: &mut std::collections::HashSet<String>) {
+    for (i, _) in text.match_indices("media") {
+        let rest = &text[i + "media".len()..];
+        let rest = rest.trim_start_matches(['\\', '/']);
+        let name: String = rest.chars().take(32).collect();
+        if name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            out.insert(name);
         }
     }
 }
@@ -605,6 +780,49 @@ mod tests {
         assert_eq!(store2.list().len(), 1);
         store2.delete(&s.id).unwrap();
         assert!(store2.list().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A picture a chat holds (here a subagent's screenshot) is a file of its
+    /// own: the chat's file keeps where it is, the same picture twice is
+    /// one file, a small one stays inline, and an old file loses its
+    /// pictures the first time it's opened.
+    #[test]
+    fn pictures_are_files_of_their_own() {
+        use crate::lsf::{MediaSource, Part, ToolCall};
+        use base64::Engine;
+        let dir = std::env::temp_dir().join(format!("lary-test-{}", crate::lsf::new_id()));
+        let store = Store::open(&dir).unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G'];
+        png.extend(std::iter::repeat_n(7u8, 40_000));
+        let big = base64::engine::general_purpose::STANDARD.encode(&png);
+        let img = |data: &str| Part::Image { mime: Some("image/png".into()), source: MediaSource::Base64 { data: data.to_string() } };
+        let mut shot = ToolCall::new("t2", "screenshot", serde_json::json!({}));
+        shot.images = vec![img(&big), img(&big)];
+        let mut task = ToolCall::new("t1", "Task", serde_json::json!({}));
+        task.subagent = vec![Message::new(crate::lsf::Role::Assistant, vec![Part::Tool(shot)])];
+        let mut s = Session::new(AgentKind::ClaudeCode, None);
+        s.push(Message::new(crate::lsf::Role::Assistant, vec![Part::Tool(task), img("iVBORw0KGgo=")]));
+        // Written as it was before pictures had files of their own.
+        crate::store::atomic_write(&store.session_path(&s.id), s.to_jsonl().as_bytes()).unwrap();
+        let back = store.load(&s.id).unwrap();
+        let on_disk = std::fs::read_to_string(store.session_path(&s.id)).unwrap();
+        assert!(!on_disk.contains(&big[..64]), "the file was written again without the picture");
+        let Part::Tool(task) = &back.messages[0].parts[0] else { panic!() };
+        let Part::Tool(shot) = &task.subagent[0].parts[0] else { panic!() };
+        let paths: Vec<&str> = shot.images.iter().map(|p| match p { Part::Image { source: MediaSource::Path { path }, .. } => path.as_str(), _ => panic!("still inline") }).collect();
+        assert_eq!(paths[0], paths[1]);
+        assert_eq!(std::fs::read(paths[0]).unwrap(), png);
+        assert!(matches!(&back.messages[0].parts[1], Part::Image { source: MediaSource::Base64 { .. }, .. }), "a small one stays");
+        assert_eq!(std::fs::read_dir(store.media_dir()).unwrap().count(), 1);
+        // Saving a chat holding one inline: the file never has it.
+        let mut s2 = Session::new(AgentKind::ClaudeCode, None);
+        s2.push(Message::new(crate::lsf::Role::Assistant, vec![img(&big)]));
+        store.save(&s2).unwrap();
+        assert!(!std::fs::read_to_string(store.session_path(&s2.id)).unwrap().contains(&big[..64]));
+        // A picture a chat refers to stays when unused ones are swept.
+        store.sweep_media();
+        assert!(std::path::Path::new(paths[0]).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

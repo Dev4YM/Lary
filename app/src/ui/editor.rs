@@ -23,9 +23,13 @@ mod files {
 /// Open files changed in the editor and not saved yet.
 pub static DIRTY: GlobalSignal<HashSet<String>> = Signal::global(HashSet::new);
 
-/// The `lary` protocol: the editor's files, at `monaco/<path>`.
+/// The `lary` protocol: the editor's files, at `monaco/<path>`; pictures
+/// in Lary's folder at `data/<path>` (see `media`).
 pub fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().trim_start_matches('/');
+    if let Some(rel) = path.strip_prefix("data/") {
+        return crate::media::serve(rel);
+    }
     let file = path.strip_prefix("monaco/").and_then(|p| files::FILES.iter().find(|(n, _)| *n == p));
     let Some((name, bytes)) = file else {
         return Response::builder().status(404).body(Cow::Borrowed(&b""[..])).unwrap_or_default();

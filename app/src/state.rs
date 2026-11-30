@@ -43,6 +43,12 @@ fn purge(id: &str) {
     let _ = store().purge(id);
 }
 
+/// Chats gone for good: the pictures no chat refers to any more go too, in
+/// the background (it reads every chat's file).
+fn sweep_media_later() {
+    let _ = std::thread::Builder::new().name("media-sweep".into()).spawn(|| store().sweep_media());
+}
+
 /// When Lary started (for the loading screen's least time on screen).
 pub fn boot_at() -> Instant {
     static AT: OnceLock<Instant> = OnceLock::new();
@@ -2033,6 +2039,12 @@ impl App {
                         }
                         rec.apply(s, e);
                     }
+                    // Pictures that came in (an agent's screenshots) go to
+                    // files of their own at once: the chat stays light while
+                    // it runs.
+                    if let Some(last) = s.messages.last_mut() {
+                        store().move_media_out(std::slice::from_mut(last));
+                    }
                     // When the reply ended (it may rest a long while on
                     // background work): "Worked for" counts to here.
                     if let Some(m) = s.messages.iter().rev().find(|m| m.role == Role::Assistant) {
@@ -2725,6 +2737,7 @@ impl App {
     pub fn purge_chat(self, id: &str) {
         purge(id);
         bump_trash();
+        sweep_media_later();
     }
 
     /// Deleted chats past their days go for good; archived chats past
@@ -2751,8 +2764,12 @@ impl App {
             }
         }
         if let Some(d) = trash_days {
-            for t in store().trashed().into_iter().filter(|t| now - t.deleted_at > chrono::Duration::days(d as i64)) {
+            let gone: Vec<_> = store().trashed().into_iter().filter(|t| now - t.deleted_at > chrono::Duration::days(d as i64)).collect();
+            for t in &gone {
                 purge(&t.summary.id);
+            }
+            if !gone.is_empty() {
+                sweep_media_later();
             }
         }
         bump_trash();
@@ -3316,6 +3333,11 @@ impl App {
     /// Open an image in the system's viewer (an inline one goes through a
     /// temporary file first).
     pub fn open_image(self, src: String) {
+        // One in Lary's folder: its own file.
+        if let Some(p) = crate::media::path_of(&src) {
+            let _ = open::that(p);
+            return;
+        }
         if !src.starts_with("data:") {
             let _ = open::that(&src);
             return;
@@ -3359,6 +3381,12 @@ async fn image_bytes(src: &str) -> Result<(Vec<u8>, String), String> {
         let mime = head.split(';').next().unwrap_or("image/png");
         let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| e.to_string())?;
         return Ok((bytes, ext_of(mime).to_string()));
+    }
+    // One in Lary's folder (shown through Lary's own address): its file.
+    if let Some(p) = crate::media::path_of(src) {
+        let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
+        return Ok((bytes, ext));
     }
     if src.starts_with("http://") || src.starts_with("https://") {
         let r = reqwest::get(src).await.map_err(|e| e.to_string())?;
@@ -3545,7 +3573,10 @@ pub fn attachment_for_path(path: &str) -> Part {
     }
 }
 
-/// `data:` URL for showing an image part (cached; large files skipped).
+/// The address to show an image part at: a file in Lary's folder (a
+/// picture moved out of a chat, an attachment) loads from disk as it's
+/// shown (see `media`); one elsewhere comes inline (a few cached, large
+/// files skipped).
 pub fn image_src(part: &Part) -> Option<String> {
     use base64::Engine;
     use std::sync::Mutex;
@@ -3555,9 +3586,18 @@ pub fn image_src(part: &Part) -> Option<String> {
         MediaSource::Base64 { data } => Some(format!("data:{};base64,{data}", mime.clone().unwrap_or_else(|| "image/png".into()))),
         MediaSource::Url { url } => Some(url.clone()),
         MediaSource::Path { path } => {
+            if let Some(url) = crate::media::url_of(path) {
+                return Some(url);
+            }
             let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
             if let Some(v) = cache.lock().ok()?.get(path) {
                 return Some(v.clone());
+            }
+            // Never more than a few held (each is a whole picture as text).
+            if let Ok(mut c) = cache.lock() {
+                if c.len() >= 48 {
+                    c.clear();
+                }
             }
             let meta = std::fs::metadata(path).ok()?;
             if meta.len() > 12 * 1024 * 1024 {

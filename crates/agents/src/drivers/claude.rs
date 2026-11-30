@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use lary_core::{lsf::{is_narration_block, is_narration_signature, MediaSource}, AgentKind, FileDiff, Part, ToolCall, ToolKind, ToolStatus, Usage};
+use lary_core::{lsf::{is_narration_block, is_narration_signature, MediaSource}, AgentKind, FileDiff, Message, Part, PlanEntry, PlanStatus, ToolCall, ToolKind, ToolStatus, Usage};
 use lary_formats::claude::{fix_tool_kind, loaded_tools, server_tool_result};
 use lary_formats::util::image_parts;
 use serde_json::{json, Value};
@@ -62,6 +62,7 @@ async fn run_live(req: TurnRequest, sink: EventSink, mut control: UnboundedRecei
     cmd.args(&req.launch.extra_args);
     let mut live = ClaudeLive::default();
     live.inner.state_file = state_file(&req);
+    live.inner.seed_tasks(&req.history);
     let id = uuid::Uuid::new_v4().to_string();
     let first = live.user_line(&req.full_prompt(), &req.attachments, false, Some(&id));
     live.prompt = Some(id);
@@ -127,6 +128,7 @@ async fn run_print(req: TurnRequest, sink: EventSink, mut control: UnboundedRece
     cmd.args(&req.launch.extra_args);
     let prompt = with_file_mentions(&req, req.full_prompt());
     let mut parser = ClaudeStream { state_file: state_file(&req), ..Default::default() };
+    parser.seed_tasks(&req.history);
     run_stream("Claude Code", cmd, Some(prompt), &sink, &mut control, &mut parser).await;
 }
 
@@ -774,6 +776,11 @@ pub struct ClaudeStream {
     /// Tool calls shown while being written: their full input still has
     /// to replace the partial one.
     partial_tools: HashSet<String>,
+    /// Claude Code's task list (TaskCreate, TaskUpdate), shown as the
+    /// chat's to-dos as it stands: (task id, subject, status).
+    tasks: Vec<(String, String, PlanStatus)>,
+    /// TaskCreate calls waiting for their task's id: call id → subject.
+    creating: HashMap<String, String>,
     /// Thinking blocks of the message being streamed, by content index.
     thinking_blocks: HashSet<u64>,
     /// Streamed thinking blocks already turned into text as narration, by
@@ -1104,10 +1111,19 @@ impl ClaudeStream {
                     if self.seen_tools.insert(id.clone()) || self.partial_tools.remove(&id) {
                         let name = s(b, "name").unwrap_or("tool");
                         let input = b.get("input").cloned().unwrap_or(Value::Null);
-                        if name == "TodoWrite" {
-                            if let Some(entries) = input.get("todos").and_then(plan_entries) {
-                                sink.send(AgentEvent::Plan { entries });
+                        match name {
+                            "TodoWrite" => {
+                                if let Some(entries) = input.get("todos").and_then(plan_entries) {
+                                    sink.send(AgentEvent::Plan { entries });
+                                }
                             }
+                            // Its task list: a task is added once its id comes
+                            // back; an update applies at once.
+                            "TaskCreate" => {
+                                self.creating.insert(id.clone(), s(&input, "subject").unwrap_or("").to_string());
+                            }
+                            "TaskUpdate" => self.task_updated(&input, sink),
+                            _ => {}
                         }
                         self.track_background(&id, name, &input);
                         sink.send(AgentEvent::ToolStart { tool: claude_tool(id, name, input) });
@@ -1165,6 +1181,15 @@ impl ClaudeStream {
     }
 
     fn tool_result(&mut self, id: String, output: String, is_error: bool, diffs: Vec<FileDiff>, meta: Option<&Value>, sink: &EventSink) {
+        // A task made: its id ("Task #3 created successfully: …").
+        if let Some(subject) = self.creating.remove(&id).filter(|_| !is_error) {
+            let task = meta.and_then(|m| m["task"]["id"].as_str().map(String::from)).or_else(|| created_task_id(&output));
+            if let Some(task) = task {
+                let subject = meta.and_then(|m| m["task"]["subject"].as_str()).map(String::from).unwrap_or(subject);
+                self.add_task(task, subject);
+                self.send_tasks(sink);
+            }
+        }
         // Subagent facts from the Agent / Task result.
         if let Some(m) = meta.filter(|m| m.is_object()) {
             let dur = m.get("totalDurationMs").and_then(|d| d.as_u64());
@@ -1476,6 +1501,84 @@ pub fn parse_task_notifications(text: &str) -> Vec<TaskNotification> {
         rest = &after[end..];
     }
     out
+}
+
+impl ClaudeStream {
+    /// The task list as earlier turns left it: each turn's Claude Code starts
+    /// with none of it here, and a later turn may only update it.
+    pub fn seed_tasks(&mut self, history: &[Message]) {
+        for m in history {
+            for p in &m.parts {
+                let Part::Tool(t) = p else { continue };
+                match t.name.as_str() {
+                    "TaskCreate" if !t.is_error => {
+                        if let Some(id) = t.output.as_deref().and_then(created_task_id) {
+                            self.add_task(id, s(&t.input, "subject").unwrap_or("").to_string());
+                        }
+                    }
+                    "TaskUpdate" => {
+                        self.update_task(&t.input);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn add_task(&mut self, id: String, subject: String) {
+        match self.tasks.iter_mut().find(|t| t.0 == id) {
+            Some(t) => t.1 = subject,
+            None => self.tasks.push((id, subject, PlanStatus::Pending)),
+        }
+    }
+
+    /// A TaskUpdate's input applied to the list: whether it changed.
+    fn update_task(&mut self, input: &Value) -> bool {
+        let Some(id) = input.get("taskId").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()))) else { return false };
+        let status = s(input, "status");
+        if status == Some("deleted") {
+            let before = self.tasks.len();
+            self.tasks.retain(|t| t.0 != id);
+            return self.tasks.len() != before;
+        }
+        let Some(t) = self.tasks.iter_mut().find(|t| t.0 == id) else { return false };
+        if let Some(subject) = s(input, "subject").filter(|x| !x.trim().is_empty()) {
+            t.1 = subject.to_string();
+        }
+        if let Some(st) = status.and_then(todo_status) {
+            t.2 = st;
+        }
+        true
+    }
+
+    /// A TaskUpdate: the list as it now stands, if it changed.
+    fn task_updated(&mut self, input: &Value, sink: &EventSink) {
+        if self.update_task(input) {
+            self.send_tasks(sink);
+        }
+    }
+
+    fn send_tasks(&self, sink: &EventSink) {
+        let entries = self.tasks.iter().map(|(_, subject, status)| PlanEntry { content: subject.clone(), status: *status, priority: None }).collect();
+        sink.send(AgentEvent::Plan { entries });
+    }
+}
+
+/// The task a TaskCreate made, from its result: "Task #3 created successfully: …".
+fn created_task_id(output: &str) -> Option<String> {
+    let rest = output.trim().strip_prefix("Task #")?;
+    let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!n.is_empty()).then_some(n)
+}
+
+/// A task's status as TaskUpdate names it.
+fn todo_status(status: &str) -> Option<PlanStatus> {
+    match status {
+        "pending" => Some(PlanStatus::Pending),
+        "in_progress" => Some(PlanStatus::InProgress),
+        "completed" => Some(PlanStatus::Completed),
+        _ => None,
+    }
 }
 
 /// A Claude Code tool call, with the kinds the generic classifier gets wrong
@@ -2110,6 +2213,38 @@ mod tests {
     }
     use crate::drivers::testutil::collect;
     use lary_core::ToolKind;
+
+    #[test]
+    fn task_tools_are_the_chats_todos() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"c1","name":"TaskCreate","input":{"subject":"Write the migration","description":"…"}},{"type":"tool_use","id":"c2","name":"TaskCreate","input":{"subject":"Add tests","description":"…"}}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"Task #1 created successfully: Write the migration"}]},"tool_use_result":{"task":{"id":"1","subject":"Write the migration"}}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c2","content":"Task #2 created successfully: Add tests"}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"tool_use","id":"u1","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}}"#,
+        ];
+        let mut p = ClaudeStream::default();
+        let ev = collect(&mut p, &lines);
+        let plans: Vec<Vec<(String, PlanStatus)>> = ev.iter().filter_map(|e| match e { AgentEvent::Plan { entries } => Some(entries.iter().map(|x| (x.content.clone(), x.status)).collect()), _ => None }).collect();
+        assert_eq!(plans.len(), 3, "two made, one update");
+        assert_eq!(plans[2], vec![("Write the migration".to_string(), PlanStatus::InProgress), ("Add tests".to_string(), PlanStatus::Pending)]);
+
+        // The next turn starts from that list and only updates it.
+        let mut history = Message::new(lary_core::Role::Assistant, Vec::new());
+        for (id, name, input, output) in [
+            ("c1", "TaskCreate", json!({"subject": "Write the migration"}), "Task #1 created successfully: Write the migration"),
+            ("c2", "TaskCreate", json!({"subject": "Add tests"}), "Task #2 created successfully: Add tests"),
+            ("u1", "TaskUpdate", json!({"taskId": "1", "status": "completed"}), "Updated task #1 status"),
+        ] {
+            let mut t = claude_tool(id.into(), name, input);
+            t.output = Some(output.into());
+            history.parts.push(Part::Tool(t));
+        }
+        let mut next = ClaudeStream::default();
+        next.seed_tasks(&[history]);
+        let ev = collect(&mut next, &[r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m3","content":[{"type":"tool_use","id":"u2","name":"TaskUpdate","input":{"taskId":"2","status":"completed"}}]}}"#]);
+        let last = ev.iter().rev().find_map(|e| match e { AgentEvent::Plan { entries } => Some(entries.iter().map(|x| x.status).collect::<Vec<_>>()), _ => None });
+        assert_eq!(last, Some(vec![PlanStatus::Completed, PlanStatus::Completed]));
+    }
 
     /// A thinking block's signature naming its kind, as the API writes it.
     fn signature(kind: &str) -> String {

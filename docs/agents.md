@@ -133,7 +133,8 @@ too (an emulator, a server), and the chat no longer waits on it.
 
 ## What each agent reports, as Lary reads it
 
-- **Claude Code:** a subagent given more to do after it finished
+- **Claude Code:** its task list (the TaskCreate and TaskUpdate tools)
+  is the chat's to-dos, carried on from earlier turns. A subagent given more to do after it finished
   (SendMessage) runs anew under the same task: its row runs again, its new
   work lands in its tab, and late reports from an earlier run change
   nothing. A long MCP call that goes on in the background stays running

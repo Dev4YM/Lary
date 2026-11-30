@@ -285,8 +285,6 @@ pub fn Composer(
     // text before the caret without waiting for the box to report it.
     let mut after = use_signal(|| 0usize);
     // The pages opened in the @ / / menu, for the token they were opened from.
-    let menu_stack = use_signal(Vec::<Level>::new);
-    let menu_key = use_signal(|| None::<(char, usize)>);
     let mut dragging = use_signal(|| false);
     let mut overflow = use_signal(|| false);
     // Only the newest width measurement counts (older ones can land late).
@@ -605,11 +603,11 @@ pub fn Composer(
     let caret = caret_at(&text_now, after());
     let is_dismissed = dismissed.read().as_deref() == Some(text_now.as_str());
     let tok = if is_dismissed { None } else { insert_menu::token(&text_now[..caret]) };
-    let menu_at = tok.as_ref().map(|(c, at, _)| (*c, *at));
-    let stack: Vec<Level> = if menu_at.is_some() && *menu_key.read() == menu_at { menu_stack.read().clone() } else { Vec::new() };
-    let page = tok.as_ref().map(|(c, _, q)| {
-        let fi = file_index.read();
-        let ctx = insert_menu::Ctx {
+    // Where the menu is, as the token spells it (`/reasoning:`), and what's
+    // searched there.
+    let (stack, query): (Vec<Level>, String) = tok.as_ref().map(|(c, _, q)| insert_menu::path(*c, q)).unwrap_or_default();
+    let fi = file_index.read();
+    let ctx = insert_menu::Ctx {
             app: &app,
             files: fi.as_deref().unwrap_or(&[]),
             home,
@@ -623,21 +621,15 @@ pub fn Composer(
             mode_set: mode.is_some(),
             has_ask: agent.spec().mode_groups.first().and_then(|g| g.find("ask")).is_some(),
         };
-        insert_menu::page(&ctx, *c, q, &stack)
-    });
+    let page = tok.as_ref().map(|(c, _, _)| insert_menu::page(&ctx, *c, &query, &stack));
+    // The + menu's rows, while it's open.
+    let plus_items: Vec<Vec<Sugg>> = if plus_menu() { insert_menu::plus_items(&ctx) } else { Vec::new() };
+    drop(fi);
     let menu_title = page.as_ref().and_then(|p| p.title.clone());
     let menu_open = page.as_ref().is_some_and(|p| !p.items.is_empty() || p.title.is_some());
     let suggs: Vec<Sugg> = page.map(|p| p.items).unwrap_or_default();
-    let q_empty = tok.as_ref().is_some_and(|(_, _, q)| q.is_empty());
+    let q_empty = tok.is_some() && query.is_empty();
     let hl_i = if suggs.is_empty() { 0 } else { hl().min(suggs.len() - 1) };
-    // A menu closed (its token gone) starts on its first page next time.
-    use_effect(use_reactive!(|menu_at| {
-        let (mut menu_key, mut menu_stack) = (menu_key, menu_stack);
-        if menu_at.is_none() && menu_key.peek().is_some() {
-            menu_key.set(None);
-            menu_stack.set(Vec::new());
-        }
-    }));
     let queued: Vec<crate::state::Queued> = session_id.as_ref().and_then(|id| app.queue.read().get(id).cloned()).unwrap_or_default();
     // What the agent is waiting on (a question, an approval, a plan), with
     // how many more wait behind it.
@@ -822,7 +814,7 @@ pub fn Composer(
     // chosen, or a page of the menu opens.
     let apply = move |sg: Sugg, sid: Option<String>| {
         let (mut text, mentions) = (text, mentions);
-        let (mut menu_stack, mut menu_key, mut hl) = (menu_stack, menu_key, hl);
+        let mut hl = hl;
         // The text, where the token starts and where the caret is.
         let parts = move || {
             let t = text.peek().clone();
@@ -888,18 +880,18 @@ pub fn Composer(
                 set_run_as(Some(name), sid.clone());
             }
             SuggAct::Open(level) => {
-                // The page opens in the same menu; what was typed to find
-                // it goes, so typing now searches the page.
+                // The page opens in the same menu, its path written in place
+                // of what was typed to find it, so typing now searches it.
                 let (t, cut, caret) = parts();
                 let trig = t[cut..].chars().next().unwrap_or('@');
-                text.set(format!("{}{trig}{}", &t[..cut], &t[caret..])); bump(put_gen);
-                let key = Some((trig, cut));
-                if *menu_key.peek() != key {
-                    menu_stack.set(Vec::new());
-                    menu_key.set(key);
-                }
-                menu_stack.write().push(level);
+                let (mut stack, _) = insert_menu::path(trig, &t[cut + trig.len_utf8()..caret]);
+                stack.push(level);
+                text.set(format!("{}{trig}{}{}", &t[..cut], insert_menu::path_text(&stack), &t[caret..])); bump(put_gen);
                 hl.set(0);
+            }
+            SuggAct::Attach => {
+                drop_token();
+                app.attach_files(attachments);
             }
             SuggAct::Model(id) => {
                 drop_token();
@@ -921,10 +913,48 @@ pub fn Composer(
             *after.peek()
         ));
     };
-    // One page back in the @ / / menu.
+    // A + menu row: a page opens in the @ / / menu, its path written where
+    // that menu reads it (an @ page at the caret, a / page first in the
+    // message); anything else is done as the menu does it.
+    let plus_pick = move |sg: Sugg, sid: Option<String>| {
+        let mut text = text;
+        match &sg.act {
+            SuggAct::Open(_) => {
+                let t = text.peek().clone();
+                let caret = caret_at(&t, *after.peek());
+                let token = sg.cmd.clone();
+                let (new, at) = if token.starts_with('/') {
+                    let rest = t.trim_start();
+                    (format!("{token}{}{rest}", if rest.is_empty() { "" } else { " " }), token.len())
+                } else {
+                    let (a, b) = t.split_at(caret);
+                    let sep = if a.is_empty() || a.ends_with(char::is_whitespace) { "" } else { " " };
+                    (format!("{a}{sep}{token}{b}"), a.len() + sep.len() + token.len())
+                };
+                // The caret right after the path, counted from the end.
+                let after_n = new[at..].chars().count();
+                let mut after = after;
+                after.set(after_n);
+                text.set(new);
+                bump(put_gen);
+                document::eval(&format!(
+                    "setTimeout(() => {{ const el = document.getElementById('{input_id}'); if (el) {{ el.focus(); const cps = [...el.value]; const p = cps.slice(0, Math.max(0, cps.length - {after_n})).join('').length; el.selectionStart = el.selectionEnd = p; }} }}, 10)"
+                ));
+            }
+            _ => apply(sg, sid),
+        }
+    };
+    // One page back in the @ / / menu: the last step off its path.
     let menu_back = move || {
-        let (mut menu_stack, mut hl) = (menu_stack, hl);
-        menu_stack.write().pop();
+        let (mut text, mut hl) = (text, hl);
+        let t = text.peek().clone();
+        let caret = caret_at(&t, *after.peek());
+        if let Some((trig, cut, q)) = insert_menu::token(&t[..caret]) {
+            let (mut stack, _) = insert_menu::path(trig, &q);
+            stack.pop();
+            text.set(format!("{}{trig}{}{}", &t[..cut], insert_menu::path_text(&stack), &t[caret..]));
+            bump(put_gen);
+        }
         hl.set(0);
     };
     // Read where the caret is (after keys and clicks that move it).
@@ -1428,7 +1458,12 @@ pub fn Composer(
                 // (and never loses focus) when the composer grows.
                 div { class: "composer-row cgrid",
                     div { class: "c-plus",
-                        PlusMenu { open: plus_menu, attachments, text, put_gen, input_id }
+                        PlusMenu { open: plus_menu, items: plus_items.clone(),
+                            onpick: {
+                                let sid = session_id.clone();
+                                move |sg: Sugg| plus_pick(sg, sid.clone())
+                            },
+                        }
                         ConfigMenu { session_id: session_id.clone(), agent: agent.clone(), groups: groups.clone(),
                             onpick: { let sid = session_id.clone(); move |(g, v): (usize, Option<String>)| set_pick(g, v, sid.clone()) } }
                         if q_edit.read().is_some() {
@@ -2647,25 +2682,34 @@ fn bump(mut g: Signal<u64>) {
     g += 1;
 }
 
-/// The "+" menu: attach files and images, mention a file.
+/// The "+" menu: what can go with the message (files and images, a file of
+/// the project, another session, a subagent, the diff), then the agent's
+/// commands and skills, then what can be done (plan mode, fork, MCP
+/// servers). A row that opens a page of the @ / / menu shows its path.
 #[component]
-fn PlusMenu(open: Signal<bool>, attachments: Signal<Vec<Part>>, text: Signal<String>, put_gen: Signal<u64>, input_id: &'static str) -> Element {
-    let app = use_app();
+fn PlusMenu(open: Signal<bool>, items: Vec<Vec<Sugg>>, onpick: EventHandler<Sugg>) -> Element {
     let mut open = open;
-    let mut text = text;
     rsx! {
         div { class: "menu-anchor",
-            button { class: if open() { "plus-btn open" } else { "plus-btn" }, title: "Add files or mention", onclick: move |_| open.set(true),
+            button { class: if open() { "plus-btn open" } else { "plus-btn" }, title: "Add files, context or commands", onclick: move |_| open.set(true),
                 Icon { i: I::Plus, size: 16, stroke: 1.6 }
             }
-            Dropdown { open, up: true,
-                MenuItem { label: "Attach files or images".to_string(), icon: Some(I::Paperclip), onclick: move |_| { open.set(false); app.attach_files(attachments); } }
-                MenuItem { label: "Mention a file".to_string(), sub: Some("@".to_string()), icon: Some(I::AtSign), onclick: move |_| {
-                    open.set(false);
-                    let t = text.read().clone();
-                    text.set(if t.is_empty() || t.ends_with(' ') { format!("{t}@") } else { format!("{t} @") }); bump(put_gen);
-                    document::eval(&format!("setTimeout(() => document.getElementById('{input_id}')?.focus(), 10)"));
-                } }
+            Dropdown { open, up: true, class: "plus-menu",
+                for (gi, group) in items.into_iter().enumerate() {
+                    if gi > 0 { div { key: "sep{gi}", class: "menu-sep" } }
+                    for sg in group {
+                        {
+                            let label = sg.label.clone();
+                            let (icon, cmd, on) = (sg.icon, sg.cmd.clone(), sg.on);
+                            rsx! {
+                                MenuItem { key: "{gi}-{label}", label: label.clone(), icon: Some(icon), checked: on,
+                                    sub: (!cmd.is_empty()).then_some(cmd),
+                                    onclick: move |_| { open.set(false); onpick.call(sg.clone()); },
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

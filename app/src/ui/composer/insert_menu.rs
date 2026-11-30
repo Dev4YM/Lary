@@ -1,10 +1,14 @@
 //! The @ and / menu above the composer, for the text before the caret.
 //!
-//! `@` starts on the kinds of context there are (files, chats, the
-//! harnesses' sessions on this computer, the agent's own agents, the diff)
-//! and `/` on what can be done (modes, the model,
-//! commands, skills). A kind opens as a page of the same menu, with the
-//! way back at its top; typing searches every kind at once.
+//! `@` starts on the kinds of context there are (files of the project or
+//! this computer, sessions: Lary's chats and the harnesses' own, the
+//! agent's own agents, the diff) and `/` on what can be done (modes, the
+//! model, commands, skills). A kind opens as a page of the same menu, and
+//! the text says where the menu is, as a path: `/reasoning:` is the
+//! Reasoning page, `@files:src/ui/` that folder of the project, and what
+//! follows is searched there. Typing a path goes there; picking a page
+//! writes its path; going back takes the last step off it. Typing at the
+//! first page searches every kind at once.
 
 use dioxus::prelude::*;
 use lary_agents::harness::ItemKind;
@@ -40,6 +44,8 @@ pub enum SuggAct {
     Effort(Option<String>),
     /// A harness's own session, sent as context (read when picked).
     Native(Box<lary_formats::NativeSessionInfo>),
+    /// Files or images from this computer, attached (the system's picker).
+    Attach,
 }
 
 #[derive(Clone, PartialEq)]
@@ -118,6 +124,46 @@ pub struct Page {
     pub items: Vec<Sugg>,
 }
 
+/// The pages a path names (`reasoning:`): each page, the menu it's in, and
+/// the names it answers to, the first being the one written.
+const PAGES: &[(&str, char, &[&str])] = &[
+    ("Files", '@', &["files", "file"]),
+    ("Sessions", '@', &["sessions", "chats", "session", "chat"]),
+    ("Run as", '@', &["run-as", "runas"]),
+    ("Subagents", '@', &["subagents", "agents"]),
+    ("Model", '/', &["model", "models"]),
+    ("Reasoning", '/', &["reasoning", "effort"]),
+    ("Commands", '/', &["commands"]),
+    ("Skills", '/', &["skills"]),
+    ("MCP prompts", '/', &["mcp-prompts", "prompts"]),
+];
+
+/// The page a typed token is on, and what's searched there: `reasoning:`
+/// is Reasoning, `files:src/ui/ma` the folder src/ui/ of Files searched for
+/// "ma". A token with no page's name before a `:` is on the first page.
+pub fn path(trigger: char, q: &str) -> (Vec<Level>, String) {
+    let Some((head, rest)) = q.split_once(':') else { return (Vec::new(), q.to_string()) };
+    let head = head.to_lowercase();
+    let Some(&(kind, ..)) = PAGES.iter().find(|(_, t, names)| *t == trigger && names.contains(&head.as_str())) else { return (Vec::new(), q.to_string()) };
+    let mut stack = vec![Level::Kind(kind)];
+    if kind == "Files" {
+        if let Some(i) = rest.rfind('/') {
+            stack.push(Level::Dir(rest[..=i].to_string()));
+            return (stack, rest[i + 1..].to_string());
+        }
+    }
+    (stack, rest.to_string())
+}
+
+/// What's written for the menu on `stack` (after the trigger).
+pub fn path_text(stack: &[Level]) -> String {
+    match stack.last() {
+        None => String::new(),
+        Some(Level::Dir(d)) => format!("files:{d}"),
+        Some(Level::Kind(k)) => format!("{}:", PAGES.iter().find(|(n, ..)| n == k).map(|(_, _, names)| names[0]).unwrap_or("")),
+    }
+}
+
 /// The token being typed just before the caret: `@…` anywhere, or `/…`
 /// first in the message. Its trigger, where it starts, and what follows it.
 pub fn token(before: &str) -> Option<(char, usize, String)> {
@@ -156,8 +202,11 @@ pub fn page(ctx: &Ctx, trigger: char, q: &str, stack: &[Level]) -> Page {
         (_, Some(Level::Kind(k))) => {
             let items = match *k {
                 "Files" => files_page(ctx, "", &ql),
-                "Chats" => chats(ctx, &ql, 60),
-                "Sessions" => harness_sessions(ctx, &ql, 120),
+                "Sessions" => {
+                    let mut v = chats(ctx, &ql, 60);
+                    v.extend(harness_sessions(ctx, &ql, 120));
+                    v
+                }
                 "Run as" => run_as(ctx, &ql),
                 "Subagents" => subagents(ctx, &ql),
                 "Model" => models(ctx, &ql),
@@ -179,13 +228,14 @@ fn at_kinds(ctx: &Ctx) -> Vec<Sugg> {
     if !ctx.files.is_empty() {
         out.push(Sugg::new("", I::Folder, "Files", SuggAct::Open(Level::Kind("Files"))).desc("Files and folders in this project"));
     }
-    if !chats(ctx, "", 1).is_empty() {
-        out.push(Sugg::new("", I::Message, "Chats", SuggAct::Open(Level::Kind("Chats"))).desc("Another chat's conversation, as context"));
-    }
-    if sessions_offered(ctx) {
+    out.push(Sugg::new("", I::Paperclip, "Upload files", SuggAct::Attach).desc("Files or images from this computer"));
+    // Lary's chats and the harnesses' own sessions: one kind (`chats:` too).
+    if sessions_offered(ctx) || !chats(ctx, "", 1).is_empty() {
         // Found in the background, ready by the time the page opens.
-        crate::native_sessions::refresh();
-        out.push(Sugg::new("", I::History, "Sessions", SuggAct::Open(Level::Kind("Sessions"))).desc("A harness session on this computer, as context"));
+        if sessions_offered(ctx) {
+            crate::native_sessions::refresh();
+        }
+        out.push(Sugg::new("", I::History, "Sessions", SuggAct::Open(Level::Kind("Sessions"))).desc("Another chat or a harness session, as context"));
     }
     if !run_as(ctx, "").is_empty() {
         out.push(Sugg::new("", I::Orbit, "Run as", SuggAct::Open(Level::Kind("Run as"))).desc(&format!("Run this chat as one of {}'s agents", ctx.agent.display_name())));
@@ -199,9 +249,37 @@ fn at_kinds(ctx: &Ctx) -> Vec<Sugg> {
     out
 }
 
+/// The + menu: what can go with the message, then what can be done, in
+/// groups. A page row opens that page of the @ / / menu (its path is shown
+/// at the right); the rest happen at once.
+pub fn plus_items(ctx: &Ctx) -> Vec<Vec<Sugg>> {
+    let mut add = vec![Sugg::new("", I::Paperclip, "Attach files or images", SuggAct::Attach)];
+    for k in at_kinds(ctx).into_iter().filter(|k| k.act != SuggAct::Attach) {
+        let label = if k.label == "Files" { "Mention a file".to_string() } else { k.label.clone() };
+        let cmd = match &k.act {
+            SuggAct::Open(l) => format!("@{}", path_text(std::slice::from_ref(l))),
+            _ => String::new(),
+        };
+        add.push(Sugg { label, desc: String::new(), cmd, ..k });
+    }
+    let theirs = agent_commands(ctx);
+    let mut pages = Vec::new();
+    for (kind, icon) in [("Commands", I::Slash), ("Skills", I::Sparkle), ("MCP prompts", I::Plug)] {
+        if theirs.iter().any(|(g, ..)| *g == kind) {
+            let l = Level::Kind(kind);
+            pages.push(Sugg::new("", icon, kind, SuggAct::Open(l.clone())).cmd(&format!("/{}", path_text(&[l]))));
+        }
+    }
+    let lary: Vec<Sugg> = lary_commands(ctx).into_iter().filter(|s| matches!(s.act, SuggAct::Lary("/plan" | "/fork" | "/mcp"))).collect();
+    [add, pages, lary].into_iter().filter(|g| !g.is_empty()).collect()
+}
+
 /// Typing after @: every kind at once.
 fn at_search(ctx: &Ctx, ql: &str) -> Vec<Sugg> {
     let mut out = search_files(ctx, "", ql, 6, 3);
+    if ["upload", "attach", "files", "image"].iter().any(|w| w.starts_with(ql)) {
+        out.push(Sugg::new("Context", I::Paperclip, "Upload files", SuggAct::Attach).sub("from this computer"));
+    }
     out.extend(chats(ctx, ql, 4));
     out.extend(harness_sessions(ctx, ql, 4));
     out.extend(run_as(ctx, ql));
@@ -276,7 +354,7 @@ fn chats(ctx: &Ctx, ql: &str, n: usize) -> Vec<Sugg> {
         .filter(|s| Some(s.id.as_str()) != ctx.current && !s.archived && (ql.is_empty() || s.title.to_lowercase().contains(ql)))
         .take(n)
         .map(|s| {
-            Sugg::new("Chats", I::Message, s.title.clone(), SuggAct::Chip(MentionChip::agent(s)))
+            Sugg::new("Sessions", I::Message, s.title.clone(), SuggAct::Chip(MentionChip::agent(s)))
                 .logo(crate::logos::agent_logo(&s.agent))
                 .sub(format!("{} · {}", s.agent.display_name(), crate::state::rel_time(s.updated_at)))
         })
@@ -289,7 +367,7 @@ fn sessions_offered(ctx: &Ctx) -> bool {
 }
 
 /// The harnesses' sessions on this computer that aren't Lary's own chats
-/// (those are under Chats), newest first.
+/// (those come first, from `chats`), newest first.
 fn harness_sessions(ctx: &Ctx, ql: &str, n: usize) -> Vec<Sugg> {
     if !sessions_offered(ctx) {
         return Vec::new();
@@ -509,7 +587,21 @@ fn commands(ctx: &Ctx, ql: &str, group: &'static str) -> Vec<Sugg> {
 
 #[cfg(test)]
 mod tests {
-    use super::{mention_query, slash_query, token};
+    use super::{mention_query, path, path_text, slash_query, token, Level};
+
+    #[test]
+    fn paths_name_pages() {
+        assert_eq!(path('/', "reasoning:"), (vec![Level::Kind("Reasoning")], String::new()));
+        assert_eq!(path('/', "model:op"), (vec![Level::Kind("Model")], "op".to_string()));
+        assert_eq!(path('@', "chats:fix"), (vec![Level::Kind("Sessions")], "fix".to_string()));
+        assert_eq!(path('@', "files:src/ui/ma"), (vec![Level::Kind("Files"), Level::Dir("src/ui/".into())], "ma".to_string()));
+        // Not a page of this menu, or no `:`: the first page, searched.
+        assert_eq!(path('@', "reasoning:"), (Vec::new(), "reasoning:".to_string()));
+        assert_eq!(path('/', "plan"), (Vec::new(), "plan".to_string()));
+        assert_eq!(path_text(&[Level::Kind("Reasoning")]), "reasoning:");
+        assert_eq!(path_text(&[Level::Kind("Files"), Level::Dir("src/".into())]), "files:src/");
+        assert_eq!(path_text(&[]), "");
+    }
 
     #[test]
     fn mentions() {

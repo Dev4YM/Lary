@@ -105,17 +105,21 @@ fn build_projects(list: &[SessionSummary], workspaces: &[lary_core::Workspace], 
         color: home_project.color.clone(),
         pinned: home_project.pinned,
     };
+    // Home listed though all its chats are pinned.
+    let mut home_seen = false;
     for s in list.iter() {
-        // A pinned chat shows under Pinned only: it stays its project's,
-        // but isn't listed there twice.
+        // A pinned chat shows under Pinned only: it stays its project's (the
+        // project still listed), but isn't listed there twice.
         if s.pinned {
             pinned.push(s.clone());
-            continue;
         }
         let key = repo_key(s);
         if key == HOME_KEY {
-            home.latest = home.latest.max(s.activity());
-            home.items.push(s.clone());
+            home_seen = true;
+            if !s.pinned {
+                home.latest = home.latest.max(s.activity());
+                home.items.push(s.clone());
+            }
             continue;
         }
         let w = s.workspace.as_ref().unwrap();
@@ -137,8 +141,10 @@ fn build_projects(list: &[SessionSummary], workspaces: &[lary_core::Workspace], 
                 pinned: false,
             },
         });
-        e.latest = e.latest.max(s.activity());
-        e.items.push(s.clone());
+        if !s.pinned {
+            e.latest = e.latest.max(s.activity());
+            e.items.push(s.clone());
+        }
     }
     // Folders added in settings show even without agents yet.
     for w in workspaces {
@@ -159,7 +165,7 @@ fn build_projects(list: &[SessionSummary], workspaces: &[lary_core::Workspace], 
         }
     }
     let mut projects: Vec<Repo> = map.into_values().collect();
-    if !home.items.is_empty() || home.pinned {
+    if home_seen || home.pinned {
         projects.push(home);
     }
     order_projects(&mut projects, order);

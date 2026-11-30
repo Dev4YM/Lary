@@ -226,6 +226,7 @@ pub fn AskCard(session_id: String, tool: ToolCall) -> Element {
                 if n > 1 { span { class: "ask-count", "{n} questions" } }
             }
             QuestionList {
+                keep: (session_id.clone(), tool.id.clone()),
                 questions: qs.clone(),
                 editable: true,
                 hint,
@@ -240,8 +241,47 @@ pub fn AskCard(session_id: String, tool: ToolCall) -> Element {
     }
 }
 
+/// Answers picked and typed but not sent, by card, kept with the chat.
+type Picked = std::collections::BTreeMap<String, (Vec<Vec<String>>, Vec<String>)>;
+
+/// Keep (or, given nothing, forget) what card `id` of `chat` has picked and
+/// typed so far.
+fn keep_picked(chat: &str, id: &str, v: Option<(Vec<Vec<String>>, Vec<String>)>) {
+    let mut all: Picked = crate::keep::value(chat, "answers").unwrap_or_default();
+    match v.filter(|(p, o)| p.iter().any(|x| !x.is_empty()) || o.iter().any(|x| !x.trim().is_empty())) {
+        Some(v) => {
+            if all.get(id) == Some(&v) {
+                return;
+            }
+            all.insert(id.to_string(), v);
+        }
+        None => {
+            if all.remove(id).is_none() {
+                return;
+            }
+        }
+    }
+    crate::keep::set_value(chat, "answers", &all);
+}
+
+/// What a request card's note box holds, by request, kept with the chat.
+pub fn kept_note(chat: &str, id: &str) -> String {
+    crate::keep::value::<std::collections::BTreeMap<String, String>>(chat, "notes").and_then(|m| m.get(id).cloned()).unwrap_or_default()
+}
+
+pub fn keep_note(chat: &str, id: &str, note: &str) {
+    let mut all: std::collections::BTreeMap<String, String> = crate::keep::value(chat, "notes").unwrap_or_default();
+    let changed = if note.trim().is_empty() { all.remove(id).is_some() } else { all.insert(id.to_string(), note.to_string()).as_deref() != Some(note) };
+    if changed {
+        crate::keep::set_value(chat, "notes", &all);
+    }
+}
+
 /// Questions with their options. `editable`: the user picks answers (or
 /// types their own) and submits them; otherwise what was answered shows.
+/// `keep` (the chat, the card): what's picked and typed is kept with the
+/// chat until sent, so the card shown again (the chat out of its widget,
+/// left and back, after a restart) has it still.
 #[component]
 pub fn QuestionList(
     questions: Vec<Question>,
@@ -251,14 +291,32 @@ pub fn QuestionList(
     disabled: bool,
     onsubmit: EventHandler<Vec<Vec<String>>>,
     ondismiss: Option<EventHandler<()>>,
+    keep: Option<(String, String)>,
 ) -> Element {
     let n = questions.len();
-    let mut picks = use_signal(|| vec![Vec::<String>::new(); n]);
-    let mut other = use_signal(|| vec![String::new(); n]);
+    let kept = use_hook(|| {
+        keep.as_ref()
+            .and_then(|(chat, id)| crate::keep::value::<Picked>(chat, "answers")?.remove(id))
+            .filter(|(p, o)| p.len() == n && o.len() == n)
+    });
+    let mut picks = use_signal(|| kept.as_ref().map(|k| k.0.clone()).unwrap_or_else(|| vec![Vec::<String>::new(); n]));
+    let mut other = use_signal(|| kept.as_ref().map(|k| k.1.clone()).unwrap_or_else(|| vec![String::new(); n]));
     if picks.peek().len() != n {
         picks.set(vec![Vec::new(); n]);
         other.set(vec![String::new(); n]);
     }
+    let keep_e = keep.clone();
+    use_effect(move || {
+        let now = (picks.read().clone(), other.read().clone());
+        if let Some((chat, id)) = &keep_e {
+            keep_picked(chat, id, Some(now));
+        }
+    });
+    let forget = move || {
+        if let Some((chat, id)) = &keep {
+            keep_picked(chat, id, None);
+        }
+    };
     // What counts as each question's answer: picks, else the typed text.
     let chosen: Vec<Vec<String>> = (0..n)
         .map(|i| {
@@ -339,10 +397,13 @@ pub fn QuestionList(
             div { class: "ask-actions",
                 span { class: "grow hint", "{hint}" }
                 if let Some(d) = ondismiss {
-                    button { class: "ghost-btn", onclick: move |_| d.call(()), "Skip" }
+                    button { class: "ghost-btn", onclick: {
+                        let forget = forget.clone();
+                        move |_| { forget(); d.call(()) }
+                    }, "Skip" }
                 }
                 button { class: "primary-btn", disabled: !ready || disabled,
-                    onclick: move |_| onsubmit.call(chosen.clone()),
+                    onclick: move |_| { forget(); onsubmit.call(chosen.clone()) },
                     "{submit}"
                 }
             }

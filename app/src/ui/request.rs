@@ -11,7 +11,10 @@ use crate::state::use_app;
 #[component]
 pub fn RequestCard(session_id: String, request: PermissionRequest, more: usize) -> Element {
     let app = use_app();
-    let mut note = use_signal(String::new);
+    // What's typed in its note box, kept with the chat until answered.
+    let mut note = use_signal(|| super::ask::kept_note(&session_id, &request.id));
+    let (sid_n, rid_n) = (session_id.clone(), request.id.clone());
+    use_effect(move || super::ask::keep_note(&sid_n, &rid_n, &note.read()));
     let agent = app.peek_session(&session_id, |s| s.agent.display_name()).unwrap_or_else(|| "The agent".into());
     let rid = request.id.clone();
     let answer = {
@@ -49,6 +52,7 @@ pub fn RequestCard(session_id: String, request: PermissionRequest, more: usize) 
                         if more > 0 { span { class: "ask-count", "{waiting}" } }
                     }
                     QuestionList {
+                        keep: (session_id.clone(), rid.clone()),
                         questions: qs,
                         editable: true,
                         hint: format!("{agent} is waiting for your answer"),

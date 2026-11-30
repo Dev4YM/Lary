@@ -120,6 +120,18 @@ area:
 - **Requests from the agent** (approve a command, answer a question, accept
   a plan) wait for you just above the input, once: not in the chat. An
   answered question stays in the chat as one line with what you picked.
+  What you've picked or typed in one stays until you answer it: when its
+  chat leaves a widget for a view of its own, when you come back to the
+  chat, after a restart.
+- **Links** in an agent's words open: a page in your browser, a file or
+  folder (from the chat's folder) in the side panel's Files. Files and folders show an icon of their kind (braces for
+  settings files, code, text, images, a folder), as do pull requests,
+  issues and commits; other pages are plain links. A page's address written
+  bare is a link too.
+- **Add to chat:** select words in an agent's reply and a button over them
+  adds them to your message as a quote. It stays while the chat goes on
+  around it (another agent writing, the reply still coming) until you click
+  or type elsewhere.
 
 ## The composer
 
@@ -308,7 +320,12 @@ each agent's own configuration and tagged with the agents that use it.
   on or off at the top.
 - **Source Control**, **Sessions** (Normal or Companion mode, importing a
   session, harness sessions in @), **Workspaces**,
-  **Shortcuts** and **About** (version, update channel, release notes).
+  **Shortcuts** and **About** (version, update channel, release notes,
+  and **Storage**: how much Lary takes on this computer, opening to a bar
+  and a list of what for (chats, deleted chats, attachments, the browser's
+  engine and data, the window's cache, agent accounts and runtimes,
+  pictures, caches, updates, settings), each with its share and, under the
+  pointer, its exact size).
 
 ## Lary reopens as you left it
 

@@ -1358,9 +1358,180 @@ fn Shortcuts() -> Element {
     }
 }
 
+/// What Lary keeps on this computer, by what it's for.
+#[derive(Clone, PartialEq)]
+struct Stored {
+    label: &'static str,
+    what: &'static str,
+    color: &'static str,
+    bytes: u64,
+}
+
+/// How much `p` takes (a folder: everything in it; links not followed).
+fn size_of(p: &std::path::Path) -> u64 {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+    if m.file_type().is_symlink() {
+        return 0;
+    }
+    if !m.is_dir() {
+        return m.len();
+    }
+    let mut total = 0;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_symlink() {
+                continue;
+            }
+            if t.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(m) = e.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
+/// Lary's storage now, by what it's for: its own folder, its browser's
+/// engine and downloaded updates (the program itself isn't counted).
+fn storage_now() -> Vec<Stored> {
+    let root = lary_core::store::data_root();
+    let shared = crate::install::layout(crate::install::Scope::User).shared_dir;
+    let groups: Vec<(&'static str, &'static str, &'static str, Vec<std::path::PathBuf>)> = vec![
+        ("Chats", "Your conversations, kept as LSF files", "var(--accent-c)", vec![root.join("sessions"), root.join("index.json"), root.join("imports.json")]),
+        ("Deleted chats", "In the trash until it's emptied", "#94a3b8", vec![root.join("trash")]),
+        ("Attachments", "Images and files sent in chats", "var(--blue)", vec![root.join("attachments")]),
+        ("Browser engine", "What Lary's browser runs on", "#8b5cf6", vec![shared.join("engine"), root.join("browser-engine")]),
+        ("Browser data", "Sites' cookies, storage and cache", "#c4a3f7", vec![root.join("browser-view"), root.join("browser"), root.join("browser-chrome")]),
+        ("Window data", "The window's own cache", "var(--amber)", vec![root.join("webview")]),
+        ("Agent accounts", "Each extra account's own sign-in and settings", "var(--green)", vec![root.join("accounts")]),
+        ("Agent runtimes", "Agents Lary installed for itself", "#0e9fb8", vec![root.join("runtimes")]),
+        ("Pictures", "Your photo, project images and wallpapers", "#e2669f", vec![root.join("profile"), root.join("project-images"), root.join("wallpapers")]),
+        ("Caches", "Models, plan limits and usage, read again when needed", "#7c8797", vec![root.join("cache")]),
+        ("Updates", "Downloaded releases waiting to be put in place", "var(--red)", vec![crate::update::cache_dir()]),
+    ];
+    let mut claimed = std::collections::HashSet::new();
+    let mut out: Vec<Stored> = groups
+        .into_iter()
+        .map(|(label, what, color, paths)| {
+            let bytes = paths
+                .iter()
+                .map(|p| {
+                    claimed.insert(p.clone());
+                    size_of(p)
+                })
+                .sum();
+            Stored { label, what, color, bytes }
+        })
+        .collect();
+    // Everything else in Lary's folder: its settings, what it keeps between
+    // launches, its window.
+    let rest = std::fs::read_dir(&root).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| !claimed.contains(p)).map(|p| size_of(&p)).sum()).unwrap_or(0);
+    out.push(Stored { label: "Settings and other", what: "Settings, what's kept between launches, the window", color: "#b0a8a0", bytes: rest });
+    out
+}
+
+/// `n` bytes the way a person reads them: 2.41 GB, 318 MB, 12.6 KB.
+fn bytes_text(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    // From 1000 up, the next unit (0.99 GB, not 1015 MB).
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    match u {
+        0 => format!("{n} B"),
+        _ if v < 10.0 => format!("{v:.2} {}", UNITS[u]),
+        _ if v < 100.0 => format!("{v:.1} {}", UNITS[u]),
+        _ => format!("{v:.0} {}", UNITS[u]),
+    }
+}
+
+/// `n` with its thousands grouped: 1,331,234,816.
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Storage, opened: a bar of what takes the room, then each kind with its
+/// share (its exact size under the pointer).
+#[component]
+fn StorageDetail(items: Vec<Stored>) -> Element {
+    let mut hot = use_signal(|| None::<&'static str>);
+    let total: u64 = items.iter().map(|s| s.bytes).sum::<u64>().max(1);
+    let mut shown: Vec<Stored> = items.into_iter().filter(|s| s.bytes > 0).collect();
+    shown.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    let pct = |b: u64| {
+        let p = b as f64 * 100.0 / total as f64;
+        if p < 1.0 { "<1%".to_string() } else { format!("{p:.0}%") }
+    };
+    rsx! {
+        div { class: "st-detail",
+            div { class: if hot().is_some() { "st-bar hovering" } else { "st-bar" }, "aria-hidden": "true",
+                for s in shown.iter() {
+                    span { key: "{s.label}", class: if hot() == Some(s.label) { "st-seg hot" } else { "st-seg" },
+                        style: "flex-grow: {s.bytes as f64 / total as f64}; --c: {s.color};",
+                    }
+                }
+            }
+            div { class: "st-list",
+                for s in shown.iter() {
+                    {
+                        let label = s.label;
+                        rsx! {
+                            div { key: "{label}", class: "st-item", title: "{grouped(s.bytes)} bytes",
+                                onmouseenter: move |_| hot.set(Some(label)),
+                                onmouseleave: move |_| hot.set(None),
+                                span { class: "st-dot", style: "--c: {s.color};" }
+                                span { class: "st-name",
+                                    span { class: "t", "{label}" }
+                                    span { class: "d", "{s.what}" }
+                                }
+                                span { class: "st-num",
+                                    span { class: "pct", "{pct(s.bytes)}" }
+                                    span { class: "amt", "{bytes_text(s.bytes)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "st-foot",
+                button { class: "ghost-btn",
+                    onclick: move |_| { let _ = open::that(lary_core::store::data_root()); },
+                    Icon { i: I::FolderOpen, size: 13 }
+                    "Open Lary's folder"
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn About() -> Element {
     let mut app = use_app();
+    // Storage: measured when About opens (as last measured meanwhile).
+    let mut storage = use_signal(|| crate::keep::recall::<Vec<Stored>>("storage"));
+    let mut storage_open = use_signal(|| false);
+    use_future(move || async move {
+        if let Ok(v) = tokio::task::spawn_blocking(storage_now).await {
+            crate::keep::remember("storage".into(), v.clone());
+            storage.set(Some(v));
+        }
+    });
+    let stored_total: Option<u64> = storage.read().as_ref().map(|v| v.iter().map(|s| s.bytes).sum());
     let kind = crate::install::current();
     let mode = if app.config.read().settings.auto_update { app.config.read().settings.updates } else { lary_core::UpdateMode::Off };
     let channel = app.config.read().settings.update_channel;
@@ -1408,6 +1579,27 @@ fn About() -> Element {
                 }
             }
             Row { title: where_t.to_string(), desc: Some(where_d) }
+            div { class: if storage_open() { "set-row st-row open" } else { "set-row st-row" },
+                div { class: "lbl",
+                    div { class: "t", "Storage" }
+                    div { class: "d",
+                        match stored_total {
+                            Some(t) => format!("{} on this computer", bytes_text(t)),
+                            None => "Measuring…".to_string(),
+                        }
+                    }
+                }
+                button { class: "ghost-btn st-toggle", disabled: stored_total.is_none(), "aria-expanded": "{storage_open()}",
+                    onclick: move |_| storage_open.toggle(),
+                    if storage_open() { "Hide details" } else { "Details" }
+                    Icon { i: I::ChevronDown, size: 13 }
+                }
+            }
+            if storage_open() {
+                if let Some(v) = storage() {
+                    StorageDetail { items: v }
+                }
+            }
             Row { title: "Updates".to_string(), desc: Some(status),
                 match &upd {
                     _ if !can_update => rsx! {},

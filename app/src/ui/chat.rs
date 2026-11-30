@@ -545,7 +545,8 @@ fn ToolLink(tab: RightTab, icon: I, label: &'static str, #[props(default)] icon_
 /// re-renders the header).
 #[derive(Clone, PartialEq)]
 struct HeadInfo {
-    repo: Option<(String, String)>,
+    /// The project's name and folder (none for Home).
+    repo: (String, String),
     env: (I, String),
     pinned: bool,
     archived: bool,
@@ -554,14 +555,19 @@ struct HeadInfo {
     pr: Option<(u64, String, String)>,
 }
 
-fn head_info(s: &Session) -> HeadInfo {
+/// `home`: the Home project's name, for a chat in no project folder (it's
+/// Home's).
+fn head_info(s: &Session, home: &str) -> HeadInfo {
     let env = match &s.environment {
         Environment::Worktree { branch, .. } => (I::Layers, format!("Worktree · {branch}")),
         Environment::Ssh { host, .. } => (I::Server, format!("SSH · {host}")),
         Environment::Local => (I::Laptop, "This PC".to_string()),
     };
     HeadInfo {
-        repo: s.workspace.as_ref().map(|w| (if w.name.is_empty() { w.path.clone() } else { w.name.clone() }, w.path.clone())),
+        repo: match s.workspace.as_ref() {
+            Some(w) => (if w.name.is_empty() { w.path.clone() } else { w.name.clone() }, w.path.clone()),
+            None => (home.to_string(), String::new()),
+        },
         env,
         pinned: s.pinned,
         archived: s.archived,
@@ -579,20 +585,22 @@ fn head_info(s: &Session) -> HeadInfo {
 fn ChatHeader(id: String, #[props(default)] merged: bool) -> Element {
     let mut app = use_app();
     let id_m = id.clone();
-    let info = use_memo(move || app.with_session(&id_m, head_info));
+    let info = use_memo(move || {
+        let home = app.config.read().home_project().name;
+        app.with_session(&id_m, |s| head_info(s, &home))
+    });
     let mut menu = use_signal(|| false);
     let Some(h) = info() else { return rsx! {} };
     let (id_c, id_d, id_e, id_f, id_g, id_h, id_i) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     let (env_icon, env_tip) = h.env.clone();
+    let (name, path) = h.repo.clone();
 
     rsx! {
         div { class: "main-head",
             SidebarToggle {}
-            if let Some((name, path)) = h.repo.clone() {
-                div { class: "repo-chip", title: "{path} · {env_tip}",
-                    Icon { i: env_icon, size: 14, stroke: 1.5 }
-                    span { class: "nm", dir: "auto", "{name}" }
-                }
+            div { class: "repo-chip", title: if path.is_empty() { env_tip.clone() } else { format!("{path} · {env_tip}") },
+                Icon { i: env_icon, size: 14, stroke: 1.5 }
+                span { class: "nm", dir: "auto", "{name}" }
             }
             // Merged: the chat's tabs and the panel's are one row that
             // scrolls as a whole, not two that each squeeze their tabs.

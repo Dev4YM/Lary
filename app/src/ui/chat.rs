@@ -788,7 +788,9 @@ fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
             PanelToggle {}
             div { class: format!("agent-body panes-on{}{}", if right_open { " panel-open" } else { "" }, if right_open && panel_full { " panel-full" } else { "" }),
                 style: "--panel-f: {1.0 - panel_at:.4};",
-                div { class: area, style: if right_open { format!("flex: {panel_at:.4} 1 0;") } else { String::new() },
+                // Always a value (an empty style leaves the last one in
+                // place): the whole width with the panel shut.
+                div { class: area, style: format!("flex: {:.4} 1 0;", if right_open && !panel_full { panel_at } else { 1.0 }),
                     PaneNode { node: tree.clone(), path: String::new(), active: active.clone(), sub, top_right, order, full }
                 }
                 // Dragged, it sizes the side panel against the widgets.

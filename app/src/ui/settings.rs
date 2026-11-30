@@ -669,7 +669,8 @@ fn VersionPanel(kind: AgentKind) -> Element {
                     }
                 }
             }
-            div { class: "ad-row", style: if lary_copy { "display: none;" } else { "" },
+            // Never empty (an empty style leaves the last one in place).
+            div { class: "ad-row", style: if lary_copy { "display: none;" } else { "--reset: 0;" },
                 span { class: "k", "Installed" }
                 div { class: "v",
                     span { class: "plain strong",

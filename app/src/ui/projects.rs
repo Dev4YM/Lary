@@ -547,7 +547,7 @@ pub fn LookPicker(w: Signal<Workspace>, #[props(default)] fallback: Option<&'sta
             {
                 let other = cur.color.as_deref().is_some_and(|c| !COLORS.contains(&c));
                 rsx! {
-                    button { class: if custom() || other { "pj-swatch any on" } else { "pj-swatch any" }, style: if other { format!("background: {};", cur.color.clone().unwrap_or_default()) } else { String::new() }, title: "Any color",
+                    button { class: if custom() || other { "pj-swatch any on" } else { "pj-swatch any" }, style: if other { format!("background: {};", cur.color.clone().unwrap_or_default()) } else { "--reset: 0;".to_string() }, title: "Any color",
                         onclick: move |_| custom.set(!custom()),
                         Icon { i: I::Plus, size: 12 }
                     }

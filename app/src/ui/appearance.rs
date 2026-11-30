@@ -543,7 +543,8 @@ pub fn AppearancePage() -> Element {
                                 }
                                 label { key: "{custom_accent}", class: if custom_accent { "ap-dot custom on" } else { "ap-dot custom" },
                                     title: "Custom color",
-                                    style: if custom_accent { format!("background: {};", s.accent) } else { String::new() },
+                                    // Never empty (an empty style leaves the last one in place).
+                                    style: if custom_accent { format!("background: {};", s.accent) } else { "--reset: 0;".to_string() },
                                     Lucide { name: "plus", size: 12 }
                                     input { r#type: "color",
                                         value: hex6(&s.accent).unwrap_or_else(|| "#3a6a9f".into()),

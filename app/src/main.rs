@@ -12,6 +12,7 @@ mod highlight;
 mod icons;
 mod install;
 mod keep;
+mod lean;
 mod live;
 mod logo;
 mod logos;
@@ -232,11 +233,7 @@ fn main() {
             "<meta name=\"color-scheme\" content=\"light dark\"><link rel=\"icon\" href=\"data:,\"><title>Lary</title><style>{}</style><style>{CSS}</style>",
             fonts::faces_css()
         ))
-        .with_windows_browser_args(match std::env::var("LARY_DEVTOOLS_PORT") {
-            // Lets automated UI tests drive the webview over the DevTools protocol.
-            Ok(port) if !port.is_empty() => format!("--remote-debugging-port={port}"),
-            _ => String::new(),
-        })
+        .with_windows_browser_args(lean::engine_args())
         // The code editor's files (Monaco), served from the program.
         .with_custom_protocol("lary", |_, req| ui::editor::serve(req))
         .with_navigation_handler(|url: &str| {

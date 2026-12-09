@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use dioxus::prelude::*;
-use lary_core::{lsf::MediaSource, AgentKind, Part, SessionSummary};
+use lary_core::{AgentKind, SessionSummary};
 
 use super::usage::stats::{self, date_of, day_num, SessionStats};
 use super::usage::{fmt_cost, fmt_int, fmt_tokens};
 use crate::icons::{Icon, I};
 use crate::logos::{agent_logo, Logo};
-use crate::state::{display_name, image_src, use_app};
+use crate::state::{display_name, use_app};
 
 /// The user's photo, or their initial.
 #[component]
@@ -22,10 +22,8 @@ pub fn Avatar(#[props(default = 30)] size: u32) -> Element {
         let cfg = app.config.read();
         (display_name(&cfg), cfg.profile.photo.clone())
     };
-    let src = photo.and_then(|p| {
-        let mime = mime_of(&p);
-        image_src(&Part::Image { mime: Some(mime.into()), source: MediaSource::Path { path: p } })
-    });
+    // (Scaled to the size it's shown at: see `small_image_url`.)
+    let src = photo.map(|p| super::projects::small_image_url(&p, 192)).filter(|u| !u.is_empty());
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     let font = (size as f64 * 0.43).round();
     rsx! {
@@ -39,15 +37,6 @@ pub fn Avatar(#[props(default = 30)] size: u32) -> Element {
 fn web_url(site: &str) -> String {
     let s = site.trim();
     if s.contains("://") || s.starts_with("mailto:") { s.to_string() } else { format!("https://{s}") }
-}
-
-fn mime_of(path: &str) -> &'static str {
-    match std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        _ => "image/png",
-    }
 }
 
 /// Where the photo is kept: Lary's data folder.

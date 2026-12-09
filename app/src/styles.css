@@ -264,13 +264,27 @@ svg { flex-shrink: 0; display: block; }
 .step .target { color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .step:hover .verb { color: var(--fg); }
 .step:hover .target { color: var(--fg-2); }
-.step.running .verb, .shimmer { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s steps(54) infinite; }
+/* A label of something at work: a light passes over it. The label itself is
+   dim; a bright copy of its text (the `light` put inside it) shows through
+   two soft windows that slide across, each carrying its copy the other way
+   so the copy stays where the text is. Only transforms move, so the
+   engine's compositor does all of it. As a moving gradient it had the
+   window prepare a frame at every refresh of the screen for as long as one
+   label shimmered, and restyle every other running animation each time: a
+   sixth of a processor on a fast screen, with nothing else going on. */
+.shimmer, .step.running .verb, .tool-card.live .tool-card-head .name { position: relative; overflow: clip; color: var(--fg-3); }
+.step.running:hover .verb { color: var(--fg-3); }
+.sh-w { position: absolute; top: 0; bottom: 0; left: 0; width: 200%; overflow: hidden; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 45%, transparent 90%); mask-image: linear-gradient(90deg, transparent 0%, #000 45%, transparent 90%); animation: sh-w 1.8s linear infinite; }
+.sh-t { position: absolute; top: 0; left: 0; width: 50%; color: var(--fg); white-space: inherit; overflow: hidden; text-overflow: ellipsis; animation: sh-t 1.8s linear infinite; }
+.sh-w.b, .sh-w.b > .sh-t { animation-delay: -0.9s; }
+.app.no-motion .sh-w { display: none; }
 .step.failed .verb { color: var(--red); }
 .step .chev { color: var(--fg-3); opacity: 0; }
 .step:hover .chev { opacity: 1; }
-/* In 54 steps (30 a second): a moving background is repainted each time
-   it moves, and a fast screen would repaint it 120-240 times a second. */
-@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+/* A window crosses the label and a little more (it's twice as wide); its
+   copy of the text moves back by as much. */
+@keyframes sh-w { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes sh-t { from { transform: translateX(200%); } to { transform: translateX(-200%); } }
 .sub-steps { margin: 0 0 4px 10px; padding-left: 8px; border-left: 1px solid var(--border); }
 .reasoning-text { margin: 0 4px 6px 8px; padding: 0 0 0 10px; border-left: 1px solid var(--border-2); color: var(--fg-3); font-size: var(--ui-sm); line-height: 1.55; white-space: pre-wrap; }
 
@@ -1718,11 +1732,9 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .tool-card-head .stats .cnt.del::after, .step .stats .cnt.del::after { content: "-" counter(n); }
 /* A tool line's own counts ("Calling docs › patch +12 -3"). */
 .step .stats { display: inline-flex; gap: 4px; flex-shrink: 0; margin-left: 2px; }
-.tool-card.live .tool-card-head .name { background: linear-gradient(90deg, var(--fg-3) 0%, var(--fg) 45%, var(--fg-3) 90%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s steps(54) infinite; }
 .tool-card.live { border-color: color-mix(in srgb, var(--accent-c, var(--blue)) 30%, var(--border)); }
 .tool-card.live .preview .pv-line:last-child { animation: pv-in var(--t-3) ease-out; }
 @keyframes pv-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
-.tool-card .desc.shimmer { color: transparent; }
 
 /* A thought the model kept to itself: a plain row, nothing to open */
 .step.quiet { cursor: default; }
@@ -2193,8 +2205,11 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .browser-bar .url-input { flex: 1 1 0; width: 0; min-width: 0; text-overflow: ellipsis; }
 .browser-bar > :not(.url-input) { flex-shrink: 0; }
 .browser-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
-.browser-progress::before { content: ""; position: absolute; top: 0; bottom: 0; width: 34%; border-radius: 2px; background: var(--accent-c, var(--blue)); animation: browser-load 1.1s cubic-bezier(.4, 0, .2, 1) infinite; }
-@keyframes browser-load { from { left: -34%; } to { left: 100%; } }
+.browser-progress::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 34%; border-radius: 2px; background: var(--accent-c, var(--blue)); animation: browser-load 1.1s cubic-bezier(.4, 0, .2, 1) infinite; }
+/* From just off the left to just off the right (the track is 2.94 bars
+   wide), by a transform: the compositor moves it, where a moving `left`
+   had the window lay the bar out again at every frame while a page loads. */
+@keyframes browser-load { from { transform: translateX(-100%); } to { transform: translateX(294.2%); } }
 .app.no-motion .browser-progress::before { animation: none; left: 0; width: 100%; opacity: .5; }
 .browser-area { flex: 1; min-height: 0; position: relative; background: var(--pane); }
 .browser-snap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; pointer-events: none; user-select: none; }

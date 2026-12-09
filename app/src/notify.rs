@@ -540,8 +540,18 @@ pub fn track_window() {
                 }
             }
         });
+        // Memory is given back while another program is in front.
+        let desktop = std::rc::Rc::downgrade(&w);
+        spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(desktop) = desktop.upgrade() else { break };
+                crate::lean::tick(&desktop);
+            }
+        });
         w.id()
     });
+    let desktop = std::rc::Rc::downgrade(&dioxus::desktop::window());
     dioxus::desktop::use_wry_event_handler(move |event, _| {
         if let Event::WindowEvent { window_id, event, .. } = event {
             if *window_id != wid {
@@ -550,7 +560,11 @@ pub fn track_window() {
             match event {
                 WindowEvent::Focused(f) => {
                     set_focused(*f);
-                    if !*f {
+                    if *f {
+                        if let Some(desktop) = desktop.upgrade() {
+                            crate::lean::tick(&desktop);
+                        }
+                    } else {
                         record(true);
                     }
                 }

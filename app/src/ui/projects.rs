@@ -82,16 +82,75 @@ pub fn image_url(path: &str) -> String {
     if let Some(u) = CACHE.lock().unwrap().get(path) {
         return u.clone();
     }
-    let mime = match path.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
+    let mime = mime_of_path(path);
+    let url = std::fs::read(path).map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b))).unwrap_or_default();
+    CACHE.lock().unwrap().insert(path.to_string(), url.clone());
+    url
+}
+
+/// A picture shown small (a project's, the user's), as a data URL no
+/// bigger than it's shown: one much larger than `side` on its short edge is
+/// scaled down to it once, so the window holds a few KB for a 28-pixel
+/// avatar, not the megabytes of the photo it was made from (and the 6 MB
+/// that photo is once drawn). Vector and animated pictures, and small ones,
+/// go as they are. Read once per file as it is now, then kept.
+pub fn small_image_url(path: &str, side: u32) -> String {
+    /// By file and size: when the file last changed, and its address.
+    type Made = HashMap<(String, u32), (Option<std::time::SystemTime>, String)>;
+    static CACHE: LazyLock<Mutex<Made>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let key = (path.to_string(), side);
+    if let Some((at, u)) = CACHE.lock().unwrap().get(&key) {
+        if *at == changed {
+            return u.clone();
+        }
+    }
+    let url = match std::fs::read(path) {
+        Ok(bytes) => {
+            let (bytes, mime) = shrunk(bytes, mime_of_path(path), side);
+            format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
+        Err(_) => String::new(),
+    };
+    CACHE.lock().unwrap().insert(key, (changed, url.clone()));
+    url
+}
+
+fn mime_of_path(path: &str) -> &'static str {
+    match path.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("svg") => "image/svg+xml",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         _ => "image/png",
+    }
+}
+
+/// `bytes` scaled so its short edge is `side` (a JPEG, or a PNG when it
+/// has see-through parts), when it's a big raster picture; else as given.
+fn shrunk(bytes: Vec<u8>, mime: &'static str, side: u32) -> (Vec<u8>, &'static str) {
+    if matches!(mime, "image/svg+xml" | "image/gif") || bytes.len() < 48 * 1024 {
+        return (bytes, mime);
+    }
+    let Ok(img) = image::load_from_memory(&bytes) else { return (bytes, mime) };
+    let (w, h) = (img.width(), img.height());
+    let short = w.min(h);
+    if short <= side {
+        return (bytes, mime);
+    }
+    let k = side as f64 / short as f64;
+    let small = img.resize_exact(((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1), image::imageops::FilterType::Lanczos3);
+    let mut out = std::io::Cursor::new(Vec::new());
+    let alpha = small.color().has_alpha();
+    let done = if alpha {
+        small.write_to(&mut out, image::ImageFormat::Png)
+    } else {
+        image::DynamicImage::ImageRgb8(small.to_rgb8()).write_to(&mut out, image::ImageFormat::Jpeg)
     };
-    let url = std::fs::read(path).map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b))).unwrap_or_default();
-    CACHE.lock().unwrap().insert(path.to_string(), url.clone());
-    url
+    match done {
+        Ok(()) => (out.into_inner(), if alpha { "image/png" } else { "image/jpeg" }),
+        Err(_) => (bytes, mime),
+    }
 }
 
 /// A project's mark. A plain icon until it has a color, an emoji or an
@@ -123,7 +182,7 @@ pub fn ProjectMark(
             match look {
                 Look::Icon(name) => rsx! { Lucide { name, size: (size as f32 * 0.6).round() as u32, stroke: 1.6 } },
                 Look::Emoji(e) => rsx! { span { class: "pj-emoji", style: "font-size: {(size as f32 * 0.66).round()}px;", "{e}" } },
-                Look::Image(p) => rsx! { img { src: "{image_url(&p)}", draggable: false } },
+                Look::Image(p) => rsx! { img { src: "{small_image_url(&p, 128)}", draggable: false } },
             }
         }
     }
@@ -675,6 +734,28 @@ mod tests {
         assert!(look_of(Some("rocket"), "folder") == Look::Icon("rocket".into()));
         assert!(look_of(Some("emoji:🚀"), "folder") == Look::Emoji("🚀".into()));
         assert!(look_of(Some("image:C:/a.png"), "folder") == Look::Image("C:/a.png".into()));
+    }
+
+    #[test]
+    fn a_big_picture_is_scaled_to_the_size_its_shown_at() {
+        // A photo: 1600 x 900, no see-through parts.
+        let photo = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x * y) % 239) as u8])));
+        let mut png = std::io::Cursor::new(Vec::new());
+        photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let big = png.into_inner();
+        let (small, mime) = shrunk(big.clone(), "image/png", 192);
+        let got = image::load_from_memory(&small).unwrap();
+        assert_eq!((got.width(), got.height(), mime), (341, 192, "image/jpeg"));
+        assert!(small.len() * 20 < big.len(), "{} of {}", small.len(), big.len());
+        // One with see-through parts stays a PNG; small, vector and animated ones are left alone.
+        let logo = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(800, 800, |x, y| image::Rgba([(x % 255) as u8, (y % 255) as u8, ((x ^ y) % 255) as u8, if x < 400 { 0 } else { 255 }])));
+        let mut png = std::io::Cursor::new(Vec::new());
+        logo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let (small, mime) = shrunk(png.into_inner(), "image/png", 128);
+        let got = image::load_from_memory(&small).unwrap();
+        assert_eq!((got.width(), got.height(), mime, got.color().has_alpha()), (128, 128, "image/png", true));
+        assert_eq!(shrunk(vec![1; 100], "image/png", 128).0.len(), 100);
+        assert_eq!(shrunk(vec![1; 200_000], "image/svg+xml", 128), (vec![1; 200_000], "image/svg+xml"));
         assert!(ALL_ICONS.len() > 1000 && ALL_ICONS.contains(&"rocket"));
     }
 }

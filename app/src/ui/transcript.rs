@@ -347,13 +347,18 @@ pub fn Transcript(id: String) -> Element {
                     el.__follow = () => {{
                         if (el.closest('.no-motion')) {{ el.scrollTop = el.scrollHeight; return; }}
                         if (el.__gliding) return;
+                        // A line or two (a reply being written) at once, in
+                        // the frame that drew it: no frame is asked for.
+                        // More glides.
+                        const d0 = el.scrollHeight - el.clientHeight - el.scrollTop;
+                        if (d0 <= 1) return;
+                        if (d0 <= 64) {{ el.scrollTop += d0; return; }}
                         el.__gliding = true;
-                        // A line or two (a reply being written) in one step;
-                        // more glides.
                         const step = () => {{
                             const d = el.scrollHeight - el.clientHeight - el.scrollTop;
                             if (!el.__stick || d <= 1) {{ el.__gliding = false; return; }}
-                            el.scrollTop += d <= 64 ? d : Math.max(1, Math.ceil(d * 0.25));
+                            if (d <= 64) {{ el.scrollTop += d; el.__gliding = false; return; }}
+                            el.scrollTop += Math.max(1, Math.ceil(d * 0.25));
                             requestAnimationFrame(step);
                         }};
                         requestAnimationFrame(step);
@@ -404,7 +409,9 @@ pub fn Transcript(id: String) -> Element {
                         if (h) h.click();
                     }});
                 }}
-                if (el.__current) requestAnimationFrame(el.__current);
+                // (A few times a second while a reply is written, not at
+                // every word.)
+                if (el.__current && !el.__curDue) {{ el.__curDue = true; setTimeout(() => {{ el.__curDue = false; if (el.__current) el.__current(); }}, 120); }}
                 // Opening a chat that was left scrolled up: back to that spot.
                 if (el.dataset.fresh !== '0' && el.dataset.anchor && !el.__restored) {{
                     el.__restored = true;
@@ -854,7 +861,7 @@ fn Segment(
                         set_turn_open(&sid, &key, !open);
                     }
                 },
-                span { class: if working { "verb shimmer" } else { "verb" }, "{label}" }
+                span { class: if working { "verb shimmer" } else { "verb" }, "{label}" if working { {light(&label)} } }
                 span { class: "chev", if open { Icon { i: I::ChevronDown, size: 12 } } else { Icon { i: I::ChevronRight, size: 12 } } }
             }
         }
@@ -880,7 +887,7 @@ fn Segment(
             }
         }
         if planning {
-            div { class: "thinking-row", span { class: "shimmer", "Planning next moves" } }
+            div { class: "thinking-row", span { class: "shimmer", "Planning next moves" {light("Planning next moves")} } }
         }
         if finished {
             // The answer and any errors, in the order they happened (a limit
@@ -1400,7 +1407,7 @@ pub fn AssistantMessage(
                 }
             }
             if planning && streaming && !last_is_live(&msg) {
-                div { class: "thinking-row", span { class: "shimmer", "Planning next moves" } }
+                div { class: "thinking-row", span { class: "shimmer", "Planning next moves" {light("Planning next moves")} } }
             }
             if let Some(m) = meta.filter(|m| !m.is_empty() && !streaming && skip_final) {
                 div { class: "turn-meta", "{m}" }
@@ -1506,7 +1513,7 @@ fn Reasoning(text: String, duration_ms: Option<u64>, live: bool) -> Element {
             div {
                 class: if is_live { "step running" } else { "step quiet" },
                 title: if is_live { "" } else { "The model didn't share its reasoning for this step" },
-                span { class: "verb", "{verb}" }
+                span { class: "verb", "{verb}" if is_live { {light(&verb)} } }
                 if !rest.is_empty() { span { class: "target", "{rest}" } }
             }
         };
@@ -1515,7 +1522,7 @@ fn Reasoning(text: String, duration_ms: Option<u64>, live: bool) -> Element {
         div {
             class: if is_live { "step running" } else { "step" },
             onclick: move |_| open.toggle(),
-            span { class: "verb", "{verb}" }
+            span { class: "verb", "{verb}" if is_live { {light(&verb)} } }
             if !rest.is_empty() { span { class: "target", "{rest}" } }
             span { class: "chev", if open() { Icon { i: I::ChevronDown, size: 12 } } else { Icon { i: I::ChevronRight, size: 12 } } }
         }
@@ -1749,6 +1756,17 @@ fn question_text(t: &ToolCall) -> String {
         .unwrap_or_default()
 }
 
+/// The light that passes over a label while something is at work: two
+/// soft windows sliding across a bright copy of its text (`.sh-w` in the
+/// styles says why it's made this way). It goes inside the label, after
+/// its text.
+pub fn light(text: &str) -> Element {
+    rsx! {
+        span { class: "sh-w", aria_hidden: "true", span { class: "sh-t", "{text}" } }
+        span { class: "sh-w b", aria_hidden: "true", span { class: "sh-t", "{text}" } }
+    }
+}
+
 /// File (or folder) name a read / list call looked at.
 fn read_target(t: &ToolCall) -> Option<String> {
     let path = ["file_path", "path", "target_file", "filePath", "notebook_path", "relative_workspace_path", "dir_path"]
@@ -1793,7 +1811,7 @@ fn ExploreGroup(tools: Vec<ToolCall>) -> Element {
     let summary = bits.join(", ");
     rsx! {
         div { class: if running { "step running" } else { "step" }, onclick: move |_| open.toggle(),
-            span { class: "verb", if running { "Exploring" } else { "Explored" } }
+            span { class: "verb", if running { "Exploring" {light("Exploring")} } else { "Explored" } }
             span { class: "target", "{summary}" }
             span { class: "chev", if open() { Icon { i: I::ChevronDown, size: 12 } } else { Icon { i: I::ChevronRight, size: 12 } } }
         }
@@ -1893,7 +1911,7 @@ fn Step(tool: ToolCall) -> Element {
         div {
             class: if is_running(&tool) { "step running" } else if failed { "step failed" } else if skipped.is_some() { "step skipped" } else { "step" },
             onclick: move |_| if expandable { open.toggle() },
-            span { class: "verb", "{verb}" }
+            span { class: "verb", "{verb}" if is_running(&tool) { {light(verb)} } }
             span { class: "target", "{target}" }
             if let Some((a, r)) = change {
                 span { class: "stats",
@@ -2090,7 +2108,7 @@ fn EditCard(diff: FileDiff, running: bool, live_id: String) -> Element {
                     ui.reveal_file = Some(path.clone());
                 },
                 span { class: "ic", if running { super::loaders::Orbit { size: 13 } } else { Icon { i: I::Lines, size: 13 } } }
-                span { class: "name", "{name}" }
+                span { class: "name", "{name}" if running { {light(&name)} } }
                 // The counts count up as lines arrive (an animated CSS property).
                 span { class: "stats",
                     if diff.added > 0 || diff.removed == 0 { span { class: "add cnt", style: "--n: {diff.added};", "aria-label": "+{diff.added}" } }
@@ -2196,7 +2214,7 @@ fn CommandCard(tool: ToolCall) -> Element {
                 }
                 match description {
                     Some(d) => rsx! {
-                        span { class: if running { "desc shimmer" } else { "desc" }, "{d}" }
+                        span { class: if running { "desc shimmer" } else { "desc" }, "{d}" if running { {light(&d)} } }
                         span { class: "meta", "{programs}" }
                     },
                     None => rsx! { span { class: "desc mono", style: "font-size: var(--ui-xs);", "{lary_core::lsf::first_line(&command)}" } },

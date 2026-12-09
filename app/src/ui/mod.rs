@@ -492,17 +492,27 @@ pub fn Root() -> Element {
                 const k = JSON.stringify(msg);
                 if (k !== last) { last = k; dioxus.send(msg); }
               };
-              // Every frame while a page shows; otherwise a look now and then
-              // (and at once when one comes): no frames drawn for nothing.
-              let soon = 0, frame = 0;
+              // The page's place is looked at often (60 times a second) only
+              // while something may be moving it or coming over it: for a
+              // moment after the pointer or the keys are used or the window
+              // is sized, and for as long as each look finds a change (a
+              // menu sliding in, the panel being dragged). The rest of the
+              // time (a chat streaming beside a still page) ten looks a
+              // second do. None of them asks the window for a frame: a look
+              // on every frame kept the window busy for nothing.
+              let soon = 0, quick = false, busyUntil = 0;
+              const plan = (ms) => { clearTimeout(soon); quick = ms <= 16; soon = setTimeout(loop, ms); };
               const loop = () => {
-                frame = 0;
+                const was = last;
                 tick();
-                clearTimeout(soon);
-                if (document.getElementById('lb-area')) frame = requestAnimationFrame(loop);
-                else soon = setTimeout(loop, 250);
+                const now = performance.now();
+                if (last !== was) busyUntil = now + 400;
+                plan(!document.getElementById('lb-area') ? 250 : now < busyUntil ? 16 : 100);
               };
-              const kick = () => { if (!frame) { clearTimeout(soon); frame = requestAnimationFrame(loop); } };
+              const kick = () => { busyUntil = performance.now() + 400; if (!quick) plan(0); };
+              for (const ev of ['pointerdown', 'pointerup', 'keydown', 'contextmenu', 'wheel']) window.addEventListener(ev, kick, { capture: true, passive: true });
+              window.addEventListener('pointermove', (e) => { if (e.buttons) kick(); }, { capture: true, passive: true });
+              window.addEventListener('resize', kick);
               new MutationObserver((muts) => {
                 if (last.includes('"none"') && muts.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1 && (n.id === 'lb-area' || n.querySelector('#lb-area'))))) kick();
               }).observe(document.body, { childList: true, subtree: true });
@@ -1599,6 +1609,8 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
             }
         }
         Some("nav") => app.go(v["d"].as_i64().unwrap_or(0) as isize),
+        // A benchmark holds the engine at a memory level (see `lean`).
+        Some("lean") if crate::perf::on() => crate::lean::hold(v["low"].as_bool()),
         Some("browser-area") => {
             let area = (!v["none"].as_bool().unwrap_or(false)).then(|| crate::browser_host::Area {
                 x: v["x"].as_f64().unwrap_or(0.0),

@@ -312,7 +312,7 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
                     }
                     if n == 0 {
                         if running {
-                            div { class: "thinking-row", span { class: "shimmer", "Starting subagent" } }
+                            div { class: "thinking-row", span { class: "shimmer", "Starting subagent" {super::transcript::light("Starting subagent")} } }
                         } else if let Some(html) = result_html {
                             div { class: "a-text md", dir: "auto", dangerous_inner_html: "{html}" }
                         } else if !failed {

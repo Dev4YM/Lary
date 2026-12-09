@@ -36,6 +36,11 @@ pub fn init() {
     }
 }
 
+/// Whether the counters are on (a benchmark is running).
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
 /// A piece of work being timed: counted when dropped.
 pub struct Mark(&'static str, Instant);
 

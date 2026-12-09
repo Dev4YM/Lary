@@ -102,6 +102,16 @@ area:
 - Reading, searching and thinking steps fold into "Explored …"; commands,
   edits (with inline diffs), plans and to-dos get their own cards. An
   edit's card shows its first lines; click it for all of them.
+- **Light on memory, quiet at rest.** The window is drawn by a browser
+  engine, set to keep its memory near what's in use: about half of what it
+  would otherwise hold while long chats run. When another program has been
+  in front for twenty seconds Lary gives back what it can (its window's
+  engine goes to its low-memory level and Lary's own unused memory goes
+  back to the system); chats keep running and the window keeps showing
+  them, and the moment you're back everything is as it was. With nothing
+  running the window does no work at all, and while things run, the
+  lights passing over their labels, the spinners and a loading page's bar
+  cost it next to nothing (they're moved for it, not redrawn by it).
 - **Big chats stay quick.** Lary draws only what's in sight of a long edit
   or diff, keeps a subagent's own transcript (its screenshots, its long
   outputs) out of the chat's view (its tab shows it in full), and lets go

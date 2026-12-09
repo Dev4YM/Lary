@@ -138,9 +138,25 @@ biggest chats running at once, side by side, with the side panel open.
   agents work; `-Chats` names other chats.
 - `node --experimental-websocket scripts/bench/measure.mjs <label> <seconds> [file.css]`
   then measures the window as it runs: how busy its main thread is and on
-  what (style, layout, paint, layers, script), frames a second, stalls.
+  what (style, layout, paint, layers, script), how many frames it prepares
+  and the engine draws a second, stalls. It reads the engine's own trace
+  and puts nothing in the page: a frame counter of its own (a
+  `requestAnimationFrame` loop) would make the page prepare a frame at
+  every refresh of the screen, and that is the very cost to look for.
   With a stylesheet it's added for the measurement only, the quickest way
   to see what something costs (turn one animation off, compare).
+
+Memory is given as what a process holds in RAM for itself (its private
+working set, Task Manager's "Memory"), with what it has committed beside
+it: the window's graphics process commits several times what it keeps in
+RAM. `LARY_ENGINE_PLAIN=1` starts the window's engine without the switch
+that has it collect its garbage sooner (see `app/src/lean.rs`), to compare.
+
+At rest the window should prepare no frames at all: an animation of
+anything but a transform or opacity (a moving gradient, a `left`), or a
+script that asks for a frame every frame, keeps its main thread at work
+for as long as it runs, whatever else is going on. `measure.mjs` with
+nothing running shows it at once ("frames prepared").
 
 Measure a long turn early and late (a cost that grows with the turn shows
 there), and with both chats running: one idle chat hides most of it. The

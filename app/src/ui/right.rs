@@ -884,6 +884,12 @@ fn BrowserTab() -> Element {
             input.set(if host::is_blank(&shown_url) { String::new() } else { shown_url });
         }
     }));
+    // The tab shown is in view in its row, however many there are.
+    let (active_id, n_tabs) = (st.active, st.mine().len());
+    use_effect(use_reactive!(|active_id, n_tabs| {
+        let _ = (active_id, n_tabs);
+        document::eval("requestAnimationFrame(() => document.querySelector('.browser-tabs .browser-tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))");
+    }));
     let loading = active.as_ref().is_some_and(|t| t.loading);
     let has_page = active.is_some();
     let url_now = active.as_ref().map(|t| t.url.clone()).unwrap_or_default();

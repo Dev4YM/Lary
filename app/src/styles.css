@@ -2152,7 +2152,10 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 
 /* The Browser tab: page tabs, the bar (with a loading line under it) and
    the area the page's native view is laid over. */
-.browser-tabs { display: flex; gap: 2px; padding: 6px 8px 0; overflow-x: auto; flex-shrink: 0; }
+/* Many tabs: each keeps a width that reads, and the row scrolls (the wheel
+   too), never squeezing them to nothing. */
+.browser-tabs { display: flex; gap: 2px; padding: 6px 8px 0; overflow-x: auto; overflow-y: hidden; flex-shrink: 0; }
+.browser-tabs > .browser-tab { flex: 0 0 auto; min-width: 112px; }
 .browser-tab { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 9px; border-radius: var(--r-md) var(--r-md) 0 0; max-width: 200px; min-width: 0; font-size: var(--ui-sm); color: var(--fg-2); cursor: default; }
 .browser-tab:hover { background: var(--hover); }
 .browser-tab.on { background: var(--card-2); color: var(--fg); }

@@ -1008,6 +1008,34 @@ impl App {
         }
     }
 
+    /// Each time a save has written finished subagents' transcripts to files
+    /// of their own, the chat in memory lets go of them: it keeps a digest of
+    /// each (what its card shows) and where the file is. A long chat's
+    /// subagents are most of what it holds.
+    pub fn let_go_of_moved(self) {
+        spawn_forever(async move {
+            loop {
+                moved_signal().notified().await;
+                let moved: Vec<_> = moved_out().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+                for (id, moved) in moved {
+                    let _m = crate::perf::mark("let go of subagents' transcripts");
+                    // (Unsubscribed first: a chat not loaded any more has
+                    // nothing to let go of.)
+                    let Some(mut sig) = self.open.peek().get(&id).copied() else { continue };
+                    // Only if one of them is still the transcript that was
+                    // written (nothing drawn changes otherwise).
+                    let any = {
+                        let s = sig.peek();
+                        moved.iter().any(|m| s.messages.iter().rev().flat_map(|x| x.tool_calls()).any(|t| t.id == m.tool_id && t.subagent_at.is_none() && t.subagent.same(&m.was)))
+                    };
+                    if any {
+                        lary_core::store::apply_moved(&mut sig.write().messages, moved);
+                    }
+                }
+            }
+        });
+    }
+
     /// Persist a session in the background and update its sidebar row now.
     pub fn save_session(self, s: &Session) {
         self.put_row(s.summary());
@@ -1108,6 +1136,7 @@ impl App {
     /// going back to those is instant). A big chat holds hundreds of MB,
     /// given back now; it loads again when it's opened.
     pub fn trim_loaded(mut self) {
+        let _m = crate::perf::mark("let go of unused chats");
         const KEEP_RECENT: usize = 4;
         let mut keep: HashSet<String> = HashSet::new();
         if let Some(id) = self.view.peek().session_id() {
@@ -1927,9 +1956,12 @@ impl App {
                         Ok(Some(e)) => e,
                         Ok(None) => break,
                         Err(_) => {
-                            save_async(sig.peek().clone());
-                            last_save = Instant::now();
-                            dirty = false;
+                            // (A big chat's save is spaced: see `save_every`.)
+                            if last_save.elapsed() >= save_every(&id).min(Duration::from_secs(20)) {
+                                save_async(sig.peek().clone());
+                                last_save = Instant::now();
+                                dirty = false;
+                            }
                             continue;
                         }
                     }
@@ -1955,6 +1987,7 @@ impl App {
                 // The agent wrote or did something in this batch.
                 let mut went_on = false;
                 {
+                    let _m = crate::perf::mark("agent events: one batch");
                     let mut s = sig.write();
                     let s = &mut *s;
                     for e in &batch {
@@ -2085,9 +2118,13 @@ impl App {
                         }
                     }
                     // Save every few seconds and refresh the sidebar row a few
-                    // times a second — never per token — and as soon as the
-                    // agent rests.
-                    if done || idle == Some(true) || last_save.elapsed() > Duration::from_secs(3) {
+                    // times a second (never per token), and as the agent
+                    // rests. A chat that takes long to write (hundreds of MB)
+                    // is written less often, so saving never takes more than
+                    // a few percent of the time it runs.
+                    let every = save_every(&id);
+                    if done || (idle == Some(true) && last_save.elapsed() > every.min(Duration::from_secs(10))) || last_save.elapsed() > every {
+                        let _m = crate::perf::mark("save: copy the chat");
                         save_async(s.clone());
                         last_save = Instant::now();
                         dirty = false;
@@ -2095,6 +2132,7 @@ impl App {
                         dirty = true;
                     }
                     if last_row.elapsed() > Duration::from_millis(400) {
+                        let _m = crate::perf::mark("sidebar row of a running chat");
                         snapshot = Some(s.summary());
                         last_row = Instant::now();
                     }
@@ -2957,7 +2995,10 @@ impl App {
         if !self.ensure_loaded(id) {
             return;
         }
-        let Some(s) = self.peek_session(id, |s| s.clone()) else { return };
+        let Some(mut s) = self.peek_session(id, |s| s.clone()) else { return };
+        // Whole, in one file: its subagents' transcripts are files of their
+        // own in Lary's folder.
+        store().inline_subs(&mut s.messages);
         let text = match lary_formats::export_string(&s, format) {
             Ok(t) => t,
             Err(e) => return self.toast_err(e.to_string()),
@@ -3428,8 +3469,24 @@ fn saver() -> &'static Mutex<mpsc::Sender<SaveMsg>> {
                         take(m, &mut pending);
                     }
                     for s in pending {
-                        if let Err(e) = store().save(&s) {
-                            tracing::error!("saving {}: {e}", s.id);
+                        let _m = crate::perf::mark("save: write the file");
+                        let t0 = Instant::now();
+                        match store().save_moving(&s) {
+                            // Finished subagents' transcripts went to files
+                            // of their own: the chat in memory lets go of
+                            // them too.
+                            Ok(moved) if !moved.is_empty() => {
+                                if let Ok(mut q) = moved_out().lock() {
+                                    q.push((s.id.clone(), moved));
+                                }
+                                moved_signal().notify_one();
+                            }
+                            Ok(_) => {}
+                            Err(e) => tracing::error!("saving {}: {e}", s.id),
+                        }
+                        let bytes = std::fs::metadata(store().session_path(&s.id)).map(|m| m.len()).unwrap_or(0);
+                        if let Ok(mut c) = save_costs().lock() {
+                            c.insert(s.id.clone(), (t0.elapsed(), bytes));
                         }
                     }
                     for a in acks {
@@ -3440,6 +3497,44 @@ fn saver() -> &'static Mutex<mpsc::Sender<SaveMsg>> {
             .expect("save thread");
         Mutex::new(tx)
     })
+}
+
+/// A chat's id, and what a save of it moved to files.
+type MovedOf = (String, Vec<lary_core::store::Moved>);
+
+/// Subagents' transcripts a save wrote to files of their own, by chat: for
+/// the chat in memory to let go of (see `App::let_go_of_moved`).
+fn moved_out() -> &'static Mutex<Vec<MovedOf>> {
+    static MOVED: OnceLock<Mutex<Vec<MovedOf>>> = OnceLock::new();
+    MOVED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn moved_signal() -> &'static tokio::sync::Notify {
+    static SIGNAL: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    SIGNAL.get_or_init(tokio::sync::Notify::new)
+}
+
+/// What each chat's last save cost: how long it took and how much it wrote
+/// (its whole file).
+fn save_costs() -> &'static Mutex<HashMap<String, (Duration, u64)>> {
+    static COSTS: OnceLock<Mutex<HashMap<String, (Duration, u64)>>> = OnceLock::new();
+    COSTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How often a running chat is saved: every 3 seconds while its file is
+/// small. A save writes the whole file, so a big chat is saved less often:
+/// a second apart for each MB of it (a 40 MB chat every 40 seconds: a
+/// megabyte a second to the disk, not thirteen), and never taking more
+/// than a thirtieth of the time; 2 minutes apart at most. It's always saved
+/// when its turn ends or rests.
+fn save_every(id: &str) -> Duration {
+    let (cost, bytes) = save_costs().lock().ok().and_then(|c| c.get(id).copied()).unwrap_or_default();
+    save_gap(cost, bytes)
+}
+
+fn save_gap(cost: Duration, bytes: u64) -> Duration {
+    let by_size = Duration::from_secs_f64(bytes as f64 / (1024.0 * 1024.0));
+    (cost * 30).max(by_size).clamp(Duration::from_secs(3), Duration::from_secs(120))
 }
 
 /// Write a session to disk off the UI thread.
@@ -3849,6 +3944,17 @@ mod tests {
         assert_eq!(project_key(Some(&format!("{app_data}/Claude/scratch-workspaces/a/b/scratch-2026-10-29-4d46fd"))), HOME_KEY);
         // A project made inside a scratch folder is a project.
         assert_ne!(project_key(Some(&format!("{app_data}/Claude/scratch-workspaces/a/b/scratch-2026-01-01-000000/demo"))), HOME_KEY);
+    }
+
+    /// A small chat is saved every 3 seconds; a big one a second apart for
+    /// each MB of its file, or 30 times as long as a save takes.
+    #[test]
+    fn big_chats_are_saved_less_often() {
+        const MB: u64 = 1024 * 1024;
+        assert_eq!(save_gap(Duration::from_millis(5), MB / 2), Duration::from_secs(3));
+        assert_eq!(save_gap(Duration::from_millis(70), 40 * MB), Duration::from_secs(40));
+        assert_eq!(save_gap(Duration::from_secs(1), 2 * MB), Duration::from_secs(30));
+        assert_eq!(save_gap(Duration::from_secs(9), 500 * MB), Duration::from_secs(120));
     }
 
     #[test]

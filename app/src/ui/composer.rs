@@ -235,6 +235,7 @@ pub fn Composer(
     /// DOM id of the text box (a split view has two composers).
     #[props(default = "composer-input")] input_id: &'static str,
 ) -> Element {
+    let _m = crate::perf::mark("draw: composer");
     let mut app = use_app();
     // What was typed here last time (this chat's, or the new agent
     // screen's), saved as it changes; the box is keyed by its chat.

@@ -20,6 +20,7 @@ mod media;
 mod models_sync;
 mod native_sessions;
 mod notify;
+mod perf;
 mod platform;
 mod quota;
 mod spell;
@@ -155,6 +156,7 @@ fn main() {
     }
     let filter = std::env::var("LARY_LOG").unwrap_or_else(|_| "info,lary=debug".into());
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    perf::init();
     // Larrier is Lary now: an installed program updated in Larrier's place
     // installs itself as Lary.
     if let Some(code) = install::migrate_from_larrier(&args) {

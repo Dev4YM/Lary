@@ -11,6 +11,7 @@
 //! agent that created it, or ported to any other agent.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -127,7 +128,7 @@ pub struct Session {
     pub external_turn: bool,
     #[serde(default)]
     pub usage: Usage,
-    #[serde(default)]
+    #[serde(default, serialize_with = "messages_unless_header")]
     pub messages: Vec<Message>,
     /// Anything an importer wants to keep that has no first-class field.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -536,8 +537,13 @@ pub struct ToolCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
     /// Nested transcript of a subagent (Task / Agent / spawn_agent) call.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub subagent: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Sub::is_empty")]
+    pub subagent: Sub,
+    /// Where that transcript is once it's a file of its own (`subs/<name>`
+    /// in Lary's folder, see `Store::move_subs_out`): `subagent` then holds
+    /// its [`digest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_at: Option<String>,
     /// Long-running background command or task (`run_in_background`, async
     /// subagents, monitors). Stays `Running` until the agent reports it done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -554,6 +560,285 @@ pub struct ToolCall {
     /// calls name it by (a message to the subagent, stopping it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+}
+
+/// A subagent's transcript, inside the call that started it. Shared: a copy
+/// of the call (to draw it, to save its chat) copies no transcript, and two
+/// copies of the same one compare at once. A chat's subagents are most of
+/// what it holds (hundreds of MB in a long one), so nothing that only reads
+/// a chat ever copies them. Changing one copies it first only while another
+/// copy is in use (a save under way); reading never does, so code that may
+/// have nothing to change looks first (`&*sub`) and takes `&mut` only then.
+#[derive(Clone, Debug, Default)]
+pub struct Sub(Arc<Vec<Message>>);
+
+impl Sub {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The very same transcript (not only one that reads the same).
+    pub fn same(&self, other: &Sub) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for Sub {
+    type Target = Vec<Message>;
+    fn deref(&self) -> &Vec<Message> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Sub {
+    fn deref_mut(&mut self) -> &mut Vec<Message> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for Sub {
+    fn eq(&self, other: &Sub) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl From<Vec<Message>> for Sub {
+    fn from(v: Vec<Message>) -> Sub {
+        Sub(Arc::new(v))
+    }
+}
+
+impl FromIterator<Message> for Sub {
+    fn from_iter<I: IntoIterator<Item = Message>>(it: I) -> Sub {
+        Sub(Arc::new(it.into_iter().collect()))
+    }
+}
+
+impl IntoIterator for Sub {
+    type Item = Message;
+    type IntoIter = std::vec::IntoIter<Message>;
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Sub {
+    type Item = &'a Message;
+    type IntoIter = std::slice::Iter<'a, Message>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Serialize for Sub {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_ref().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Sub {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Sub, D::Error> {
+        Vec::<Message>::deserialize(d).map(Sub::from)
+    }
+}
+
+thread_local! {
+    /// Set while a session's header is written: its messages are left out
+    /// (they follow, a line each) without first being made into values.
+    static HEADER_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn messages_unless_header<S: serde::Serializer>(messages: &Vec<Message>, s: S) -> Result<S::Ok, S::Error> {
+    if HEADER_ONLY.with(|h| h.get()) {
+        return s.collect_seq(std::iter::empty::<&Message>());
+    }
+    s.collect_seq(messages)
+}
+
+/// Marks the one message of a [`digest`].
+pub const DIGEST: &str = "lary:digest";
+
+/// Whether `sub` is the digest of a transcript, not a transcript.
+pub fn is_digest(sub: &[Message]) -> bool {
+    sub.len() == 1 && sub[0].native_id.as_deref() == Some(DIGEST)
+}
+
+/// What a chat keeps of a subagent's transcript where the transcript itself
+/// isn't: everything shown of it outside its own tab, as a transcript of one
+/// message that holds none of its words. That message carries its model, its
+/// latest context size and when it last did something; its parts are how
+/// many steps it took (a notice), what it's doing or what it answered (one
+/// line of text), the files it changed (one call, each file's lines added
+/// and removed) and the work it started itself, in short (its own subagents
+/// and background commands, so they're still listed and found).
+///
+/// A chat is drawn from digests (its subagents' cards show none of their
+/// words), and once a subagent is done its transcript is a file of its own
+/// and the digest is all the chat holds of it: a chat's subagents are most
+/// of what it weighs, on disk and in memory.
+pub fn digest(t: &ToolCall) -> Sub {
+    digest_of(t, true)
+}
+
+fn digest_of(t: &ToolCall, with_changes: bool) -> Sub {
+    let sub = &t.subagent;
+    if is_digest(sub) {
+        return sub.clone();
+    }
+    let mut parts = vec![Part::Notice { text: t.subagent_steps().to_string() }];
+    if let Some(line) = activity_line(sub, !t.is_active()) {
+        parts.push(Part::Text { text: line });
+    }
+    if with_changes {
+        let mut map = BTreeMap::new();
+        changes_in(sub, &mut map);
+        if !map.is_empty() {
+            let mut c = ToolCall::new(format!("{}:changes", t.id), "Edit", Value::Null);
+            c.status = ToolStatus::Completed;
+            c.diffs = map.into_values().map(|f| FileDiff { path: f.path, old_text: None, new_text: None, unified: None, added: f.added, removed: f.removed }).collect();
+            parts.push(Part::Tool(c));
+        }
+    }
+    for x in sub.iter().flat_map(|m| m.tool_calls()).filter(|x| x.background || x.is_subagent()) {
+        parts.push(Part::Tool(in_short(x)));
+    }
+    // The pictures it holds (files in Lary's folder), named: what a chat
+    // names is kept while the chat is.
+    let mut pictures = Vec::new();
+    pictures_in(sub, &mut pictures);
+    if !pictures.is_empty() {
+        pictures.sort();
+        pictures.dedup();
+        parts.push(Part::Notice { text: pictures.join(" ") });
+    }
+    let mut m = Message::new(Role::Assistant, parts);
+    m.id = format!("digest:{}", t.id);
+    m.native_id = Some(DIGEST.into());
+    m.model = sub.iter().find_map(|m| m.model.clone());
+    m.created_at = sub.iter().map(|m| m.created_at).max().or(t.started_at).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+    let context = sub.iter().rev().find_map(|m| m.usage.as_ref().and_then(|u| u.context_tokens)).filter(|c| *c > 0);
+    m.usage = context.map(|c| Usage { context_tokens: Some(c), ..Default::default() });
+    vec![m].into()
+}
+
+/// The pictures `msgs` hold that are files in Lary's folder, as `media/<name>`.
+fn pictures_in(msgs: &[Message], out: &mut Vec<String>) {
+    fn one(p: &Part, out: &mut Vec<String>) {
+        match p {
+            Part::Image { source: MediaSource::Path { path }, .. } => {
+                let p = std::path::Path::new(path);
+                let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let in_media = p.parent().and_then(|d| d.file_name()).is_some_and(|d| d == "media");
+                if in_media && stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    out.push(format!("media/{stem}"));
+                }
+            }
+            Part::Tool(t) => {
+                t.images.iter().for_each(|i| one(i, out));
+                // (A digest names its own in its last notice.)
+                if is_digest(&t.subagent) {
+                    if let Some(Part::Notice { text }) = t.subagent[0].parts.last().filter(|_| t.subagent[0].parts.len() > 1) {
+                        out.extend(text.split(' ').filter(|n| n.starts_with("media/")).map(str::to_string));
+                    }
+                } else {
+                    pictures_in(&t.subagent, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for m in msgs {
+        m.parts.iter().for_each(|p| one(p, out));
+    }
+}
+
+/// A call inside a subagent that started work of its own, as its digest
+/// keeps it: what names and times it, the end of what it printed, and (a
+/// subagent's) its own digest.
+fn in_short(x: &ToolCall) -> ToolCall {
+    fn short(v: &Value) -> Value {
+        match v {
+            Value::String(s) if s.len() > 300 => Value::String(truncate_middle(s, 300)),
+            Value::Array(a) => Value::Array(a.iter().take(8).map(short).collect()),
+            Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), short(v))).collect()),
+            v => v.clone(),
+        }
+    }
+    let tail = |o: &String| {
+        let mut from = o.len().saturating_sub(400);
+        while !o.is_char_boundary(from) {
+            from += 1;
+        }
+        o[from..].to_string()
+    };
+    ToolCall {
+        id: x.id.clone(),
+        name: x.name.clone(),
+        kind: x.kind,
+        title: x.title.clone(),
+        input: short(&x.input),
+        status: x.status,
+        output: if x.is_subagent() { None } else { x.output.as_ref().map(tail) },
+        is_error: x.is_error,
+        locations: Vec::new(),
+        diffs: Vec::new(),
+        duration_ms: x.duration_ms,
+        started_at: x.started_at,
+        subagent: if x.subagent.is_empty() { Sub::default() } else { digest_of(x, false) },
+        subagent_at: None,
+        background: x.background,
+        agent_name: x.agent_name.clone(),
+        images: Vec::new(),
+        task_id: x.task_id.clone(),
+    }
+}
+
+/// One line on what a subagent is doing (its latest step) or, once `done`,
+/// what it answered (its last words): from its transcript, or its digest.
+pub fn activity_line(sub: &[Message], done: bool) -> Option<String> {
+    if is_digest(sub) {
+        return sub[0].parts.iter().find_map(|p| match p {
+            Part::Text { text } => Some(text.clone()),
+            _ => None,
+        });
+    }
+    let last_words = |p: &Part| match p {
+        Part::Text { text } => text.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string),
+        _ => None,
+    };
+    let parts = || sub.iter().rev().flat_map(|m| m.parts.iter().rev());
+    // Done: what it answered. Working: its latest step — not Claude Code's
+    // own handing back at the end (`SubagentHandback`).
+    let answer = if done { parts().find_map(last_words) } else { None };
+    let line = match answer {
+        Some(a) => a,
+        None => parts().find_map(|p| match p {
+            Part::Tool(x) if x.name == "SubagentHandback" => None,
+            Part::Tool(x) => Some(x.title.clone().unwrap_or_else(|| x.name.clone())),
+            p => last_words(p),
+        })?,
+    };
+    Some(if line.chars().count() > 160 { line.chars().take(159).collect::<String>() + "…" } else { line })
+}
+
+/// Each file `msgs` changed (their subagents' changes included), by path.
+fn changes_in(msgs: &[Message], map: &mut BTreeMap<String, FileChange>) {
+    for m in msgs {
+        for t in m.tool_calls() {
+            if !t.subagent.is_empty() {
+                changes_in(&t.subagent, map);
+            }
+            if t.is_error {
+                continue;
+            }
+            for d in &t.diffs {
+                let e = map.entry(d.path.clone()).or_insert_with(|| FileChange { path: d.path.clone(), added: 0, removed: 0, edits: 0 });
+                e.added += d.added;
+                e.removed += d.removed;
+                e.edits += 1;
+            }
+        }
+    }
 }
 
 impl ToolCall {
@@ -584,7 +869,8 @@ impl ToolCall {
             diffs: Vec::new(),
             duration_ms: None,
             started_at: None,
-            subagent: Vec::new(),
+            subagent: Sub::default(),
+            subagent_at: None,
             background,
             agent_name,
             images: Vec::new(),
@@ -623,6 +909,12 @@ impl ToolCall {
 
     /// Number of tool steps inside the nested transcript (recursive).
     pub fn subagent_steps(&self) -> usize {
+        if is_digest(&self.subagent) {
+            return match self.subagent[0].parts.first() {
+                Some(Part::Notice { text }) => text.parse().unwrap_or(0),
+                _ => 0,
+            };
+        }
         self.subagent.iter().flat_map(|m| m.tool_calls()).map(|t| 1 + t.subagent_steps()).sum()
     }
 
@@ -1035,26 +1327,8 @@ impl Session {
     /// Per-file change totals across every tool call (latest diff wins for
     /// stats per file is not attempted; we sum hunks).
     pub fn changed_files(&self) -> Vec<FileChange> {
-        fn walk(msgs: &[Message], map: &mut BTreeMap<String, FileChange>) {
-            for m in msgs {
-                for t in m.tool_calls() {
-                    if !t.subagent.is_empty() {
-                        walk(&t.subagent, map);
-                    }
-                    if t.is_error {
-                        continue;
-                    }
-                    for d in &t.diffs {
-                        let e = map.entry(d.path.clone()).or_insert_with(|| FileChange { path: d.path.clone(), added: 0, removed: 0, edits: 0 });
-                        e.added += d.added;
-                        e.removed += d.removed;
-                        e.edits += 1;
-                    }
-                }
-            }
-        }
         let mut map: BTreeMap<String, FileChange> = BTreeMap::new();
-        walk(&self.messages, &mut map);
+        changes_in(&self.messages, &mut map);
         map.into_values().collect()
     }
 
@@ -1148,7 +1422,26 @@ impl Session {
     // -- serialization ------------------------------------------------------
 
     pub fn to_jsonl(&self) -> String {
-        let mut header = serde_json::to_value(self).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        let _ = self.write_jsonl(&mut out);
+        String::from_utf8(out).unwrap_or_default()
+    }
+
+    /// The session as LSF lines (its header, then a message a line), written
+    /// as it goes: a chat of hundreds of MB is saved without a second copy
+    /// of it in memory.
+    pub fn write_jsonl(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        #[derive(Serialize)]
+        struct Line<'a> {
+            kind: &'static str,
+            #[serde(flatten)]
+            message: &'a Message,
+        }
+        // The header: every field but the messages.
+        HEADER_ONLY.with(|h| h.set(true));
+        let header = serde_json::to_value(self);
+        HEADER_ONLY.with(|h| h.set(false));
+        let mut header = header.unwrap_or(Value::Null);
         if let Value::Object(map) = &mut header {
             map.remove("messages");
             let mut ordered = Map::new();
@@ -1159,22 +1452,13 @@ impl Session {
             }
             *map = ordered;
         }
-        let mut out = serde_json::to_string(&header).unwrap_or_default();
-        out.push('\n');
+        serde_json::to_writer(&mut *out, &header)?;
+        out.write_all(b"\n")?;
         for m in &self.messages {
-            let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
-            if let Value::Object(map) = &mut v {
-                let mut ordered = Map::new();
-                ordered.insert("kind".into(), Value::String("message".into()));
-                for (k, v) in std::mem::take(map) {
-                    ordered.insert(k, v);
-                }
-                *map = ordered;
-            }
-            out.push_str(&serde_json::to_string(&v).unwrap_or_default());
-            out.push('\n');
+            serde_json::to_writer(&mut *out, &Line { kind: "message", message: m })?;
+            out.write_all(b"\n")?;
         }
-        out
+        Ok(())
     }
 
     pub fn from_jsonl(text: &str) -> Result<Session, LsfError> {
@@ -1188,6 +1472,15 @@ impl Session {
         }
         let mut session: Session = serde_json::from_value(header)?;
         for (i, line) in lines.enumerate() {
+            // A message, as Lary writes it: read straight into one (not
+            // into a tree of values first, then again from that).
+            if line.starts_with("{\"kind\":\"message\",") {
+                match serde_json::from_str::<Message>(line) {
+                    Ok(m) => session.messages.push(m),
+                    Err(e) => tracing::warn!("lsf: skipping message on line {}: {e}", i + 2),
+                }
+                continue;
+            }
             let mut v: Value = match serde_json::from_str(line) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1481,12 +1774,21 @@ pub fn find_tool_deep_mut<'a>(messages: &'a mut [Message], id: &str) -> Option<&
 pub fn close_active_tools(messages: &mut [Message], status: ToolStatus) {
     for m in messages.iter_mut() {
         for t in m.tool_calls_mut() {
-            close_active_tools(&mut t.subagent, status);
+            // (Looked at first: a transcript with nothing to close isn't
+            // touched, so never copied.)
+            if any_active(&t.subagent) {
+                close_active_tools(&mut t.subagent, status);
+            }
             if t.is_active() {
                 t.status = status;
             }
         }
     }
+}
+
+/// Whether any tool in `messages` (recursive) is still active.
+pub fn any_active(messages: &[Message]) -> bool {
+    messages.iter().any(|m| m.tool_calls().any(|t| t.is_active() || any_active(&t.subagent)))
 }
 
 /// The call that started the background work the agent calls `task_id`

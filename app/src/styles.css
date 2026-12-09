@@ -236,6 +236,11 @@ svg { flex-shrink: 0; display: block; }
 
 .transcript { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; }
 .transcript-inner { padding: 0 12px 20px; max-width: 760px; margin: 0 auto; }
+/* A turn out of sight costs the page nothing: it isn't styled, laid out or
+   painted until it's scrolled near (it keeps the height it had, or a guess
+   until it's first seen). A chat's page is as light as what's in view,
+   however long the chat. */
+.transcript-inner > .turn { content-visibility: auto; contain-intrinsic-size: auto 480px; }
 .chat-pane.split .transcript-inner { max-width: none; }
 
 .user-msg { position: sticky; top: 0; z-index: 3; }
@@ -2109,10 +2114,14 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 
 /* Loaders (ui/loaders.rs): Ink Orbit for a tool or chat at work and for
    loading, Seal Stamp for work in the background. */
-.ink-loader { display: inline-block; flex-shrink: 0; vertical-align: middle; overflow: visible; }
+.ink-loader { display: inline-flex; flex-shrink: 0; vertical-align: middle; line-height: 0; }
+.ink-loader svg { display: block; overflow: visible; }
 .ink-loader path, .ink-loader circle { fill: currentColor; }
-/* The ring turns with its own svg (its centre is the viewBox's), not as a
-   group inside it: the compositor turns it, with no repaint each frame. */
+/* What moves is a plain box around a drawing (the ring's, each of the
+   stamp's parts), never an svg or a part of one: moving a box costs the
+   window next to nothing, while a turning svg has it work out the page's
+   layers again at every frame and a moving part of one has it lay the svg
+   out again. */
 .ink-orbit { color: var(--accent-c, var(--blue)); transform-origin: 50% 50%; animation: ink-orbit 1.8s cubic-bezier(.55, .04, .3, 1) infinite; }
 @keyframes ink-orbit {
   0% { transform: rotate(-25deg); opacity: .65; }
@@ -2120,12 +2129,15 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
   57% { transform: rotate(150deg); opacity: 1; }
   100% { transform: rotate(335deg); opacity: .65; }
 }
-.ink-stamp { color: var(--accent-c, var(--blue)); }
-.ink-stamp-a, .ink-stamp-b { transform-origin: 24px 24px; animation: ink-stamp-a 1.8s cubic-bezier(.32, 0, .25, 1) infinite; }
+/* The stamp's parts, one over the other; a corner moves a twelfth of the
+   box (3 of the drawing's 36 units). */
+.ink-stamp { display: inline-grid; color: var(--accent-c, var(--blue)); }
+.ink-stamp > span { grid-area: 1 / 1; transform-origin: 50% 50%; }
+.ink-stamp-a, .ink-stamp-b { animation: ink-stamp-a 1.8s cubic-bezier(.32, 0, .25, 1) infinite; }
 .ink-stamp-b { animation-name: ink-stamp-b; }
-.ink-stamp-dot { transform-origin: 24px 24px; animation: ink-stamp-dot 1.8s ease-in-out infinite; }
-@keyframes ink-stamp-a { 0%, 100% { transform: translate(-3px, -3px); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
-@keyframes ink-stamp-b { 0%, 100% { transform: translate(3px, 3px); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
+.ink-stamp-dot { animation: ink-stamp-dot 1.8s ease-in-out infinite; }
+@keyframes ink-stamp-a { 0%, 100% { transform: translate(-8.33%, -8.33%); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
+@keyframes ink-stamp-b { 0%, 100% { transform: translate(8.33%, 8.33%); opacity: .55; } 38%, 67% { transform: none; opacity: 1; } }
 @keyframes ink-stamp-dot { 0%, 31%, 85%, 100% { transform: scale(0); opacity: 0; } 43%, 67% { transform: scale(1); opacity: 1; } }
 .app.no-motion .ink-loader, .app.no-motion .ink-loader * { animation: none !important; }
 .app.no-motion .ink-orbit, .app.no-motion .ink-stamp-a, .app.no-motion .ink-stamp-b { transform: none !important; opacity: 1 !important; }

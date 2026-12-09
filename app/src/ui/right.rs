@@ -89,6 +89,7 @@ pub fn show_chat(id: &str) {
 /// screen, over the whole chat area until it's out again.
 #[component]
 pub fn RightPane(id: String) -> Element {
+    let _m = crate::perf::mark("draw: side panel");
     let mut app = use_app();
     let full = crate::state::use_ui(|u| u.panel_full)();
     rsx! {
@@ -241,6 +242,7 @@ pub fn PanelBody(id: String) -> Element {
 /// (`in_chat`).
 #[component]
 pub fn ToolBody(id: String, tab: RightTab, #[props(default)] in_chat: bool) -> Element {
+    let _m = crate::perf::mark("draw: panel tool");
     let mut app = use_app();
     let cwd = use_memo(use_reactive!(|id| app.with_session(&id, |s| s.cwd()).flatten()))();
     // The browser is one surface: in a chat not in focus, its pages show
@@ -296,6 +298,7 @@ struct GitState {
 
 #[component]
 fn ChangesTab(id: String, cwd: Option<String>) -> Element {
+    let _m = crate::perf::mark("draw: changes");
     let app = use_app();
     let mut nonce = use_signal(|| 0u32);
     // Local Changes or Agent Edits, and the commit message, kept per chat.

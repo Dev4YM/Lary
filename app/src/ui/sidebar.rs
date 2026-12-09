@@ -203,6 +203,7 @@ fn by_agent(items: &[SessionSummary]) -> Vec<(AgentKind, Vec<SessionSummary>)> {
 
 #[component]
 pub fn Sidebar(#[props(default)] parked: bool) -> Element {
+    let _m = crate::perf::mark("draw: sidebar");
     let mut app = use_app();
     let side_open = use_ui(|u| u.sidebar_open)();
     // A search left typed (in a past launch too) stays open.

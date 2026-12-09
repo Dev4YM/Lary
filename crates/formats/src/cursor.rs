@@ -783,7 +783,7 @@ fn attach_subagents(messages: &mut [Message], path: &Path) {
             }
             close_active_tools(&mut msgs, ToolStatus::Completed);
             slim_transcript(&mut msgs, MAX_SUBAGENT_PARTS);
-            t.subagent = msgs;
+            t.subagent = msgs.into();
         }
     }
 }

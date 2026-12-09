@@ -118,6 +118,7 @@ pub fn Root() -> Element {
         }
         // Sessions other apps are writing update here as they change.
         crate::live::start(app);
+        app.let_go_of_moved();
         // Plan limits stay current on their own.
         usage::keep_fresh(app);
         // Installed and portable copies look for a newer release when they
@@ -392,15 +393,25 @@ pub fn Root() -> Element {
               // The card's row also learns how much of it shows (what's
               // behind the card covers only that).
               const reset = (c) => { if (c.classList.contains('pinned')) { c.classList.remove('pinned', 'cut'); c.style.removeProperty('--pin-t'); c.style.removeProperty('--pin-vis'); c.style.removeProperty('--pin-cut'); c.style.removeProperty('--pin-pb'); if (c.parentElement) { c.parentElement.style.removeProperty('--pin-shown'); c.parentElement.classList.remove('folded'); } } };
+              // Only the turns in sight are measured (a card pins inside its
+              // own turn, and the page skips the ones out of sight: asking
+              // where their parts are would make it lay them out), all of
+              // them first and changed after: a change between two measures
+              // makes the second lay the page out again.
               const pin = (sc) => {
-                for (const msg of sc.querySelectorAll('.turn > .user-msg')) {
-                  const card = msg.querySelector(':scope > .user-card');
+                const view = sc.getBoundingClientRect();
+                const seen = [], gone = [];
+                for (const turn of sc.querySelectorAll(':scope > .transcript-inner > .turn')) {
+                  const msg = turn.querySelector(':scope > .user-msg');
+                  const card = msg && msg.querySelector(':scope > .user-card');
                   if (!card) continue;
-                  const turn = msg.parentElement;
-                  const d = msg.getBoundingClientRect().top - (turn.getBoundingClientRect().top + (parseFloat(getComputedStyle(turn).paddingTop) || 0));
-                  // Over its reply now: a light shadow says it floats there.
-                  msg.classList.toggle('floating', d >= 1);
-                  if (d < 1 || card.classList.contains('expanded') || card.classList.contains('editing')) { reset(card); continue; }
+                  const box = turn.getBoundingClientRect();
+                  if (box.bottom < view.top - 60 || box.top > view.bottom + 60) { if (msg.classList.contains('floating') || card.classList.contains('pinned')) gone.push([msg, card]); continue; }
+                  seen.push([turn, msg, card, box]);
+                }
+                const todo = seen.map(([turn, msg, card, box]) => {
+                  const d = msg.getBoundingClientRect().top - (box.top + (parseFloat(getComputedStyle(turn).paddingTop) || 0));
+                  if (d < 1 || card.classList.contains('expanded') || card.classList.contains('editing')) return [msg, card, d, null];
                   const full = card.offsetHeight;
                   const imgs = card.querySelector(':scope > .msg-images');
                   const imgH = imgs ? imgs.offsetHeight + (parseFloat(getComputedStyle(imgs).marginBottom) || 0) : 0;
@@ -419,19 +430,26 @@ pub fn Root() -> Element {
                     vis = Math.min(full - t, Math.round(lines * lh + pad));
                   }
                   const cut = Math.max(0, full - t - vis);
-                  if (t === 0 && cut === 0) { reset(card); continue; }
+                  const pb = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+                  return [msg, card, d, (t === 0 && cut === 0) ? null : { t, vis, cut, pb }];
+                });
+                const set = (el, k, v) => { if (el.style.getPropertyValue(k) !== v) el.style.setProperty(k, v); };
+                for (const [msg, card] of gone) { msg.classList.remove('floating'); reset(card); }
+                for (const [msg, card, d, m] of todo) {
+                  // Over its reply now: a light shadow says it floats there.
+                  msg.classList.toggle('floating', d >= 1);
+                  if (!m) { reset(card); continue; }
                   card.classList.add('pinned');
-                  card.classList.toggle('cut', cut > 0);
+                  card.classList.toggle('cut', m.cut > 0);
                   // Folded: the box (its color, outline, shadow) is drawn by
                   // its row, as tall as it shows; the card's words end at the
                   // last whole line, so none of the next shows in its foot.
-                  msg.classList.toggle('folded', cut > 0);
-                  const pb = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-                  card.style.setProperty('--pin-t', t + 'px');
-                  card.style.setProperty('--pin-vis', vis + 'px');
-                  card.style.setProperty('--pin-cut', (cut > 0 ? cut + pb : 0) + 'px');
-                  card.style.setProperty('--pin-pb', pb + 'px');
-                  msg.style.setProperty('--pin-shown', vis + 'px');
+                  msg.classList.toggle('folded', m.cut > 0);
+                  set(card, '--pin-t', m.t + 'px');
+                  set(card, '--pin-vis', m.vis + 'px');
+                  set(card, '--pin-cut', (m.cut > 0 ? m.cut + m.pb : 0) + 'px');
+                  set(card, '--pin-pb', m.pb + 'px');
+                  set(msg, '--pin-shown', m.vis + 'px');
                 }
               };
               const due = new Set();
@@ -1474,6 +1492,7 @@ pub fn Root() -> Element {
 }
 
 fn handle_bridge(mut app: App, v: serde_json::Value) {
+    let _m = crate::perf::mark("window message");
     match v["t"].as_str() {
         Some("theme") => {
             app.ui.write().system_dark = v["dark"].as_bool().unwrap_or(false);
@@ -2007,6 +2026,7 @@ pub fn zoom(app: App, delta: f64) {
 
 #[component]
 fn Main() -> Element {
+    let _m = crate::perf::mark("draw: main");
     let app = crate::state::use_app();
     let view = app.view.read().clone();
     // A session and its subagent tabs are one view: switching tabs swaps the

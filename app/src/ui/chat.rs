@@ -323,6 +323,7 @@ fn span_short(d: chrono::Duration) -> String {
 /// and its tools. Folds down to icons.
 #[component]
 fn SessionRail(id: String) -> Element {
+    let _m = crate::perf::mark("draw: session rail");
     let app = use_app();
     let collapsed = app.config.read().settings.session_rail_collapsed;
     // One frame whose width animates between the folded card and the full
@@ -568,6 +569,7 @@ fn head_info(s: &Session, home: &str) -> HeadInfo {
 /// the tools opened in it, then "+").
 #[component]
 fn ChatHeader(id: String) -> Element {
+    let _m = crate::perf::mark("draw: chat header");
     let mut app = use_app();
     let id_m = id.clone();
     let info = use_memo(move || {
@@ -770,6 +772,7 @@ const INPUT_IDS: [&str; 4] = ["composer-input", "composer-input-2", "composer-in
 /// focus.
 #[component]
 fn PanesView(tree: Panes, active: String, sub: Option<String>) -> Element {
+    let _m = crate::perf::mark("draw: widgets");
     let (right_open, panel_full, panel_at) = use_ui(|u| (u.right_open, u.panel_full, u.panel_at))();
     // A widget full screen, the others out of the way until it's out again.
     let full = use_ui(|u| u.pane_full.clone())().filter(|k| tree.has(k));
@@ -858,6 +861,7 @@ fn PaneNode(node: Panes, path: String, active: String, sub: Option<String>, top_
 /// A chat in a widget: its header, then the chat itself.
 #[component]
 fn ChatWidget(id: String, active: bool, first: bool, top_right: bool, input_id: &'static str, sub: Option<String>, full: bool) -> Element {
+    let _m = crate::perf::mark("draw: widget");
     let tool = super::right::chat_tools(&id).shown;
     // Not in focus: greyed a little (`dim`), a first press focusing it.
     let cls = format!(
@@ -913,6 +917,7 @@ fn WidgetMenuItems(pane: String, chat: bool, menu: Signal<bool>) -> Element {
 /// and the "⋯" menu for the widget and the chat.
 #[component]
 fn WidgetHeader(id: String, full: bool) -> Element {
+    let _m = crate::perf::mark("draw: widget header");
     let mut app = use_app();
     let id_m = id.clone();
     let info = use_memo(move || app.sessions.read().iter().find(|s| s.id == id_m).map(|s| (s.title.clone(), s.agent.clone(), s.pinned, s.archived)));
@@ -1032,6 +1037,7 @@ fn tab_key(v: &View) -> String {
 /// from it (single-click opens a preview tab, double-click keeps it).
 #[component]
 pub fn TabStrip() -> Element {
+    let _m = crate::perf::mark("draw: tab strip");
     let app = use_app();
     let tabs = app.window_tabs();
     let view = app.view.read().clone();
@@ -1061,6 +1067,7 @@ pub fn TabStrip() -> Element {
 
 #[component]
 fn ChatTabChip(tab: ChatTab, active: bool) -> Element {
+    let _m = crate::perf::mark("draw: tab");
     let mut app = use_app();
     let sid = tab.view.session_id().unwrap_or("").to_string();
     let sid_m = sid.clone();

@@ -643,7 +643,7 @@ fn attach_children(messages: &mut [Message], spawns: &[(String, String)], path: 
         let Some((msgs, role)) = child_transcript(&child, depth + 1) else { continue };
         let Some(t) = tool_at_path_mut(messages, &at) else { continue };
         if t.subagent.is_empty() {
-            t.subagent = msgs;
+            t.subagent = msgs.into();
             if t.agent_name.is_none() {
                 t.agent_name = role;
             }

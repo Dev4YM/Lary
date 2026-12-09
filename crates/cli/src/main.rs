@@ -192,7 +192,10 @@ async fn main() -> Result<()> {
             println!("imported {n} sessions");
         }
         Cmd::Export { id, format, out } => {
-            let s = store.load(&resolve_id(&store, &id)?)?;
+            let mut s = store.load(&resolve_id(&store, &id)?)?;
+            // Whole, in one file (its subagents' transcripts are files of
+            // their own in Lary's folder).
+            store.inline_subs(&mut s.messages);
             let text = lary_formats::export_string(&s, parse_format(&format)?)?;
             match out {
                 Some(p) => std::fs::write(&p, text)?,

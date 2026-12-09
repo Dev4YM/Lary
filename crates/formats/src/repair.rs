@@ -88,7 +88,7 @@ fn fix_message(m: &mut Message, texts: &[String]) -> bool {
                 }
             }
             Part::Tool(mut t) => {
-                for sm in &mut t.subagent {
+                for sm in t.subagent.iter_mut() {
                     changed |= fix_message(sm, texts);
                 }
                 parts.push(Part::Tool(t));
@@ -171,7 +171,7 @@ mod tests {
         let mut task = ToolCall::new("t1", "Task", serde_json::json!({}));
         let mut sub = Message::assistant(AgentKind::ClaudeCode, None);
         sub.parts = vec![reasoning("Looking for writers now.")];
-        task.subagent = vec![sub];
+        task.subagent = vec![sub].into();
         a.parts = vec![
             reasoning("A retry can race the first delivery.Agreed, the rings felt cheap."),
             Part::Tool(task),

@@ -128,6 +128,7 @@ pub(crate) const CSS: &str = r#"
 /// Compact row for a subagent call; opens its transcript in a tab.
 #[component]
 pub fn SubagentCard(session_id: String, tool: ToolCall) -> Element {
+    let _m = crate::perf::mark("draw: subagent card");
     let app = use_app();
     let label = agent_label(&tool);
     let desc = agent_desc(&tool, &label);
@@ -187,6 +188,9 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
     use_context_provider(|| super::transcript::CardKeep(format!("{session_id}/{tool_id}")));
     let body_id = format!("tkb-{}", tool_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
     let scroll_key = format!("sub.{tool_id}");
+    // Its transcript, read from its file (once it's done, the chat holds
+    // only a digest of it): read once, kept while the tab is open.
+    let file = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<(String, lary_core::lsf::Sub)>)));
     // Opened where it was left; else at the newest, following it while the
     // subagent works (until the user scrolls up).
     let kept = use_hook({
@@ -224,7 +228,7 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
         )
     };
     let show_reasoning = app.config.read().settings.show_reasoning;
-    let found = app.with_session(&session_id, |s| (s.title.clone(), find_tool(&s.messages, &tool_id).cloned()));
+    let found = app.with_session(&session_id, |s| (s.title.clone(), whole(&s.messages, &tool_id, &file)));
     let Some((parent_title, tool)) = found else {
         return rsx! { div { class: "empty-state", "Loading…" } };
     };
@@ -239,6 +243,7 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
     let info = sub_info(&tool, Utc::now());
     let msgs = tool.subagent.clone();
     let n = msgs.len();
+    let msgs = msgs.iter().cloned().enumerate().collect::<Vec<_>>();
     let output = tool.output.clone().filter(|o| !o.trim().is_empty());
     let result_html = output.as_deref().filter(|_| n == 0 && !failed).map(crate::markdown::to_html);
     let sid_back = session_id.clone();
@@ -292,7 +297,7 @@ pub fn SubagentTranscript(session_id: String, tool_id: String) -> Element {
                     if let Some(p) = prompt {
                         div { class: "tk-user", span { class: "tk-role", "Task" } "{p}" }
                     }
-                    for (i, m) in msgs.into_iter().enumerate() {
+                    for (i, m) in msgs.into_iter() {
                         if m.role == Role::User {
                             div { key: "{i}-{m.id}", class: "tk-user", "{m.text()}" }
                         } else {
@@ -480,6 +485,7 @@ pub fn open_agent_term(mut app: App, session_id: &str, tool_id: &str) {
 /// and subagent of the session in collapsible Running / Finished groups.
 #[component]
 pub fn TasksPanel(session_id: String) -> Element {
+    let _m = crate::perf::mark("draw: tasks panel");
     let app = use_app();
     // Running / Finished folded or not, kept with the chat.
     let mut closed = super::use_kept(&session_id, "tasks.folded", || (false, false));
@@ -763,23 +769,7 @@ pub fn shell_title(t: &ToolCall) -> String {
 /// The latest step of a subagent, or the latest output line of a command.
 fn activity(t: &ToolCall) -> Option<String> {
     let line = if !t.subagent.is_empty() {
-        let last_words = |p: &Part| match p {
-            Part::Text { text } => text.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string),
-            _ => None,
-        };
-        let parts = || t.subagent.iter().rev().flat_map(|m| m.parts.iter().rev());
-        // Done: what it answered. Working: its latest step — not Claude
-        // Code's own handing back at the end (`SubagentHandback`).
-        let done = !matches!(t.status, ToolStatus::Running | ToolStatus::Pending);
-        let answer = if done { parts().find_map(last_words) } else { None };
-        match answer {
-            Some(a) => a,
-            None => parts().find_map(|p| match p {
-                Part::Tool(x) if x.name == "SubagentHandback" => None,
-                Part::Tool(x) => Some(x.title.clone().unwrap_or_else(|| x.name.clone())),
-                p => last_words(p),
-            })?,
-        }
+        return lary_core::lsf::activity_line(&t.subagent, !matches!(t.status, ToolStatus::Running | ToolStatus::Pending));
     } else if t.is_subagent() {
         // Without its transcript a subagent's output is the launch notice
         // ("Async agent launched … output_file: …"), not its work.
@@ -796,6 +786,39 @@ fn activity(t: &ToolCall) -> Option<String> {
 pub fn is_launch_notice(line: &str) -> bool {
     let l = line.trim_start();
     l.starts_with("Command running in background") || l.starts_with("Output is being written to") || l.starts_with("output_file:")
+}
+
+/// The call `id` with its subagent's whole transcript: as the chat holds it
+/// or, once the transcript is a file of its own (its own, or that of the
+/// subagent it ran inside), read from that file. `file` keeps the last one
+/// read.
+fn whole(msgs: &[Message], id: &str, file: &std::cell::RefCell<Option<(String, lary_core::lsf::Sub)>>) -> Option<ToolCall> {
+    let path = lary_core::lsf::find_tool_path(msgs, id)?;
+    let mut at = msgs;
+    for (n, &(mi, pi)) in path.iter().enumerate() {
+        let Part::Tool(t) = at.get(mi)?.parts.get(pi)? else { return None };
+        let last = n + 1 == path.len();
+        if let Some(name) = &t.subagent_at {
+            let kept = file.borrow().as_ref().filter(|(a, _)| a == name).map(|(_, sub)| sub.clone());
+            let sub = kept.unwrap_or_else(|| {
+                let _m = crate::perf::mark("read a subagent's transcript");
+                let sub: lary_core::lsf::Sub = lary_core::store::read_sub(name).unwrap_or_default().into();
+                *file.borrow_mut() = Some((name.clone(), sub.clone()));
+                sub
+            });
+            if !last {
+                return find_tool(&sub, id).cloned();
+            }
+            let mut t = t.clone();
+            t.subagent = sub;
+            return Some(t);
+        }
+        if last {
+            return Some(t.clone());
+        }
+        at = &t.subagent;
+    }
+    None
 }
 
 /// A tool call by id anywhere in the transcript, subagents included.

@@ -394,10 +394,11 @@ impl TurnRecorder {
     /// the whole session.
     fn find_tool<'a>(&self, session: &'a mut Session, id: &str) -> Option<&'a mut ToolCall> {
         let start = self.base_len.saturating_sub(1).min(session.messages.len());
-        if lary_core::lsf::find_tool_path(&session.messages[start..], id).is_some() {
-            return find_tool_deep_mut(&mut session.messages[start..], id);
-        }
-        find_tool_deep_mut(&mut session.messages, id)
+        let from = if lary_core::lsf::find_tool_path(&session.messages[start..], id).is_some() { start } else { 0 };
+        // (A call inside a finished subagent whose transcript is a file of
+        // its own by now: the transcript comes back first.)
+        lary_core::store::bring_back_around(&mut session.messages[from..], id);
+        find_tool_deep_mut(&mut session.messages[from..], id)
     }
 }
 
@@ -408,6 +409,7 @@ fn place_tool(m: &mut Message, tool: &ToolCall) {
     if let Some(existing) = m.find_tool_mut(&tool.id) {
         if t.subagent.is_empty() {
             t.subagent = std::mem::take(&mut existing.subagent);
+            t.subagent_at = existing.subagent_at.take();
         }
         t.started_at = t.started_at.or(existing.started_at);
         t.background |= existing.background;
@@ -425,7 +427,9 @@ fn place_tool(m: &mut Message, tool: &ToolCall) {
 fn stamp_active(messages: &mut [Message]) {
     for m in messages.iter_mut() {
         for t in m.tool_calls_mut() {
-            stamp_active(&mut t.subagent);
+            if lary_core::lsf::any_active(&t.subagent) {
+                stamp_active(&mut t.subagent);
+            }
             if t.is_active() {
                 t.stamp_duration();
             }
@@ -491,6 +495,10 @@ fn apply_nested(tool: &mut ToolCall, event: &AgentEvent, agent: &AgentKind, dept
     if depth > 8 {
         return;
     }
+    // A subagent going on after it was done (messaged again, or its last
+    // steps arriving late): its transcript, a file of its own by now, comes
+    // back to be added to.
+    lary_core::store::bring_sub_back(tool);
     let msgs = &mut tool.subagent;
     match event {
         AgentEvent::Subagent { parent_tool_id, inner } => {

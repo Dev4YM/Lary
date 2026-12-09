@@ -250,7 +250,7 @@ fn build(list: Vec<(Value, Vec<Value>)>, meta: Meta, children: &dyn Fn(&str) -> 
                     }
                     // `task` runs a subagent in a child session.
                     if let Some(child) = s(&st["metadata"], "sessionId") {
-                        tool.subagent = children(child);
+                        tool.subagent = children(child).into();
                     }
                     conv.tool(tool, pts, model);
                     let status = s(st, "status").unwrap_or("completed");

@@ -987,7 +987,7 @@ fn attach_inline_sidechains(messages: &mut [Message], lines: &[Value]) {
         let sub: Vec<Value> = idxs.iter().map(|&i| lines[i].clone()).collect();
         let msgs = nested(convert(&sub, None, true).0.messages);
         if let Some(t) = messages.iter_mut().flat_map(|m| m.tool_calls_mut()).find(|t| matches(t)) {
-            t.subagent = msgs;
+            t.subagent = msgs.into();
         }
     }
 }
@@ -1028,7 +1028,7 @@ fn attach_subagent_files(messages: &mut [Message], session_path: &Path, agent_id
         for p in pending.iter_mut().filter(|p| !p.msgs.is_empty()) {
             let Some(tid) = p.tool_use_id.clone().or_else(|| ids.get(&p.agent_id).cloned()) else { continue };
             if let Some(t) = find_tool_deep_mut(messages, &tid).filter(|t| t.subagent.is_empty()) {
-                t.subagent = std::mem::take(&mut p.msgs);
+                t.subagent = std::mem::take(&mut p.msgs).into();
                 if t.agent_name.is_none() {
                     t.agent_name = p.agent_type.clone();
                 }

@@ -6,6 +6,7 @@
 //! load as you scroll up), and each turn re-renders only when its own
 //! content changes — a streaming reply never re-renders the history.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use dioxus::prelude::*;
@@ -24,6 +25,10 @@ const TURN_WINDOW: usize = 24;
 const NAV_MAX: usize = 48;
 /// Steps of one turn mounted at first; huge turns reveal more on demand.
 const STEP_WINDOW: usize = 80;
+/// The cut before them moves this many steps at a time.
+const STEP_BLOCK: usize = 20;
+/// While the reader is inside a turn its steps stay, up to this many.
+const STEP_HELD_MAX: usize = 600;
 
 /// Where a turn sits in the message list.
 #[derive(Clone, PartialEq)]
@@ -63,7 +68,7 @@ fn turn_fp(msgs: &[Message], feedback: Option<&str>) -> u64 {
                 Part::Tool(t) => {
                     2u8.hash(&mut h);
                     std::mem::discriminant(&t.status).hash(&mut h);
-                    (t.output.as_ref().map(|o| o.len()), t.diffs.len(), t.is_error, t.subagent.len(), t.title.as_ref().map(|x| x.len())).hash(&mut h);
+                    (t.output.as_ref().map(|o| o.len()), t.diffs.len(), t.is_error, t.subagent.len(), t.subagent.last().map(|m| m.parts.len()), t.title.as_ref().map(|x| x.len())).hash(&mut h);
                 }
                 Part::Plan { entries } => {
                     3u8.hash(&mut h);
@@ -155,6 +160,7 @@ pub fn use_card_open(id: Option<String>) -> Signal<bool> {
 
 #[component]
 pub fn Transcript(id: String) -> Element {
+    let _m = crate::perf::mark("draw: transcript");
     let app = use_app();
     use_context_provider(|| CardKeep(id.clone()));
     // Opened where it was left (in a past launch too), else at the bottom.
@@ -262,10 +268,14 @@ pub fn Transcript(id: String) -> Element {
                         const line = box.top + el.clientHeight / 2;
                         const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
                         let cur = null;
-                        for (const m of el.querySelectorAll('.turn .user-msg[id^="m-"]')) {{
-                            const r = m.getBoundingClientRect();
-                            if (r.top <= line || (bottom && r.top < box.bottom)) cur = m.id.slice(2);
-                            else break;
+                        // (By each turn's own box, its prompt being at its
+                        // top: the page skips turns out of sight, and asking
+                        // where their prompts are would lay them out.)
+                        for (const t of el.querySelectorAll(':scope > .transcript-inner > .turn')) {{
+                            const r = t.getBoundingClientRect();
+                            if (!(r.top <= line || (bottom && r.top < box.bottom))) break;
+                            const m = t.querySelector(':scope > .user-msg[id^="m-"]');
+                            if (m) cur = m.id.slice(2);
                         }}
                         const n = nav(); if (!n) return;
                         if (!cur) {{ const first = n.querySelector('[data-uid]'); cur = first && first.dataset.uid; }}
@@ -486,6 +496,7 @@ pub fn Transcript(id: String) -> Element {
                     TurnView {
                         key: "{r.key}",
                         session_id: id.clone(),
+                        index: first + i,
                         start: r.start,
                         end: r.end,
                         fp: r.fp,
@@ -541,115 +552,128 @@ pub fn Transcript(id: String) -> Element {
     }
 }
 
-/// One prompt and everything the agent(s) did in response.
-#[derive(Clone, PartialEq)]
-struct Turn {
+/// One prompt and everything the agent(s) did in response, as it's drawn:
+/// in rounds, each with its newest steps only (see [`STEP_WINDOW`]).
+struct Drawn {
     user: Option<Message>,
-    replies: Vec<Message>,
     /// Lary's notes before the replies, and after them (one that came
     /// after the agent's words, like "Interrupted when Lary closed",
     /// shows after them).
     system: Vec<Message>,
     after: Vec<Message>,
+    segs: Vec<Seg>,
+    feedback: String,
+    /// Stopped by the user, or failed, before the agent finished.
+    stopped: bool,
+    /// The last reply's id and, once the turn is over, its words.
+    last: Option<(String, String)>,
 }
 
-fn build_turn(msgs: &[Message]) -> Turn {
-    let mut t = Turn { user: None, replies: Vec::new(), system: Vec::new(), after: Vec::new() };
-    for m in msgs {
+/// How many of a round's `total` steps stay out of the page: all but its
+/// newest [`STEP_WINDOW`] and the `more` asked for by hand. The cut moves a
+/// block at a time (so steps leave the page now and then, not one with each
+/// that comes). `held` is where it was while the reader is inside the turn:
+/// nothing they may be reading goes, until far more than a page holds well.
+fn hidden_steps(total: usize, more: usize, held: Option<usize>) -> usize {
+    let block = |n: usize| n / STEP_BLOCK * STEP_BLOCK;
+    let want = block(total.saturating_sub(STEP_WINDOW + more));
+    match held {
+        Some(h) => want.min(h).max(block(total.saturating_sub(STEP_HELD_MAX + more))),
+        None => want,
+    }
+}
+
+/// Turn `start..end` of `s` as it's drawn. Only what shows is copied out of
+/// the chat: a turn that took thousands of steps costs what its newest few
+/// cost, each time it's drawn. `hide` says how many of a round's steps
+/// (its id, how many it has) stay out.
+#[allow(clippy::too_many_arguments)]
+fn draw_turn(
+    s: &lary_core::Session,
+    start: usize,
+    end: usize,
+    started: chrono::DateTime<chrono::Utc>,
+    ended: chrono::DateTime<chrono::Utc>,
+    live: bool,
+    waiting: bool,
+    hide: &mut dyn FnMut(&str, usize) -> usize,
+) -> Drawn {
+    let end = end.min(s.messages.len());
+    let start = start.min(end);
+    let mut user = None;
+    let (mut system, mut after) = (Vec::new(), Vec::new());
+    let mut replies: Vec<&Message> = Vec::new();
+    for m in &s.messages[start..end] {
         match m.role {
-            Role::User if t.user.is_none() => t.user = Some(m.clone()),
-            Role::System if t.replies.is_empty() => t.system.push(m.clone()),
-            Role::System => t.after.push(m.clone()),
-            _ => t.replies.push(lite(m)),
+            Role::User if user.is_none() => user = Some(m.clone()),
+            Role::System if replies.is_empty() => system.push(m.clone()),
+            Role::System => after.push(m.clone()),
+            _ => replies.push(m),
         }
     }
-    t
+    let last = replies.last().copied();
+    let feedback = last.and_then(|m| s.extra.get(&format!("feedback:{}", m.id))).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stopped = last.is_some_and(|m| s.extra.contains_key(&format!("stopped:{}", m.id)));
+    let key = user.as_ref().map(|m| m.id.clone()).or_else(|| replies.first().map(|m| m.id.clone())).unwrap_or_default();
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok().map(|t| t.with_timezone(&chrono::Utc));
+    // The turn in rounds: each time the agent gave its answer and rested on
+    // work it started, then went on, a round ends. Each folds on its own
+    // under "Worked for …", its answer below it.
+    let mut segs: Vec<Seg> = Vec::new();
+    let (mut from, mut t0) = ((0usize, 0usize), started);
+    for (mi, m) in replies.iter().enumerate() {
+        // Where the reply rested with its answer given (and went on later).
+        let rounds: Vec<crate::state::Round> = s.extra.get(&format!("rounds:{}", m.id)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        for r in rounds {
+            let to = (mi, r.at.min(m.parts.len()));
+            let rested = at(&r.rested).unwrap_or(ended);
+            if to <= from {
+                continue;
+            }
+            let id = format!("{key}@{}.{}", from.0, from.1);
+            segs.push(cut(&replies, &ranges(&replies, from, Some(to)), id, (rested - t0).num_seconds(), true, false, hide));
+            from = to;
+            t0 = r.resumed.as_deref().and_then(at).unwrap_or(rested);
+        }
+    }
+    let rest = ranges(&replies, from, None);
+    if !rest.is_empty() || segs.is_empty() || live || waiting {
+        let id = format!("{key}@{}.{}", from.0, from.1);
+        // A round after a rest is timed from when it went on: one under a
+        // second still shows its time ("Worked for 1s"), not a bare "Worked".
+        let secs = (ended - t0).num_seconds();
+        let secs = if from != (0, 0) { secs.max(1) } else { secs };
+        segs.push(cut(&replies, &rest, id, secs, false, true, hide));
+    } else if let Some(seg) = segs.last_mut() {
+        // Rested and nothing since: that round is the one now (still
+        // "Working" while its work runs).
+        seg.complete = false;
+        if let (Some(m), Some(shown)) = (last, seg.replies.last_mut()) {
+            shown.usage = m.usage.clone();
+        }
+    }
+    // The first round keeps the turn's own key (what was opened by hand
+    // before rounds were told apart stays so).
+    if let Some(seg) = segs.first_mut() {
+        seg.store = key.clone();
+    }
+    let last = last.map(|m| (m.id.clone(), if live { String::new() } else { m.text() }));
+    Drawn { user, system, after, segs, feedback, stopped, last }
 }
 
-/// How much of a subagent's words a card here keeps (its tab has them all).
-const SUB_KEEP: usize = 2000;
-
-fn cut(s: &str) -> String {
-    if s.len() <= SUB_KEEP {
-        return s.to_string();
-    }
-    let mut e = SUB_KEEP;
-    while !s.is_char_boundary(e) {
-        e -= 1;
-    }
-    format!("{}…", &s[..e])
-}
-
-/// A reply as the chat draws it. A subagent's own transcript inside one of
-/// its calls comes along light (its pictures left out, its long words cut):
-/// here only its card shows it, and its tab reads it from the chat in full.
-/// Drawing a chat then never copies what its subagents made (a subagent's
-/// screenshots can be hundreds of MB).
-fn lite(m: &Message) -> Message {
-    Message {
-        id: m.id.clone(),
-        parent_id: m.parent_id.clone(),
-        role: m.role,
-        created_at: m.created_at,
-        agent: m.agent.clone(),
-        model: m.model.clone(),
-        parts: m.parts.iter().map(|p| match p {
-            Part::Tool(t) if !t.subagent.is_empty() => Part::Tool(tool_lite(t, false)),
-            p => p.clone(),
-        }).collect(),
-        usage: m.usage.clone(),
-        sidechain: m.sidechain,
-        native_id: m.native_id.clone(),
-    }
-}
-
-/// `t` with its subagent's transcript light; inside one (`inner`), its own
-/// pictures, files' text and long words left out too.
-fn tool_lite(t: &ToolCall, inner: bool) -> ToolCall {
-    ToolCall {
-        id: t.id.clone(),
-        name: t.name.clone(),
-        kind: t.kind,
-        title: t.title.clone(),
-        input: t.input.clone(),
-        status: t.status,
-        output: if inner { t.output.as_deref().map(cut) } else { t.output.clone() },
-        is_error: t.is_error,
-        locations: t.locations.clone(),
-        diffs: if inner {
-            t.diffs.iter().map(|d| FileDiff { path: d.path.clone(), old_text: None, new_text: None, unified: None, added: d.added, removed: d.removed }).collect()
-        } else {
-            t.diffs.clone()
-        },
-        duration_ms: t.duration_ms,
-        started_at: t.started_at,
-        subagent: t.subagent.iter().map(sub_lite).collect(),
-        background: t.background,
-        agent_name: t.agent_name.clone(),
-        images: if inner { Vec::new() } else { t.images.clone() },
-        task_id: t.task_id.clone(),
-    }
-}
-
-fn sub_lite(m: &Message) -> Message {
-    Message {
-        id: m.id.clone(),
-        parent_id: m.parent_id.clone(),
-        role: m.role,
-        created_at: m.created_at,
-        agent: m.agent.clone(),
-        model: m.model.clone(),
-        parts: m.parts.iter().filter_map(|p| match p {
-            Part::Text { text } => Some(Part::Text { text: cut(text) }),
-            Part::Reasoning { text, duration_ms } => Some(Part::Reasoning { text: cut(text), duration_ms: *duration_ms }),
-            Part::Tool(t) => Some(Part::Tool(tool_lite(t, true))),
-            Part::Image { .. } => None,
-            Part::File { path, mime, .. } => Some(Part::File { path: path.clone(), mime: mime.clone(), text: None }),
-            p => Some(p.clone()),
-        }).collect(),
-        usage: m.usage.clone(),
-        sidechain: m.sidechain,
-        native_id: m.native_id.clone(),
+/// A part as the chat draws it: a subagent call with a digest of its
+/// transcript (what its card shows: model, steps, context, what it's doing)
+/// in place of the transcript itself. Its card shows none of its words (its
+/// tab reads them from the chat), and a transcript the page holds a copy of
+/// would have to be copied again each time the subagent does something.
+fn lite_part(p: &Part) -> Part {
+    match p {
+        Part::Tool(t) if !t.subagent.is_empty() => {
+            let mut c = t.clone();
+            c.subagent = lary_core::lsf::digest(t);
+            Part::Tool(c)
+        }
+        p => p.clone(),
     }
 }
 
@@ -672,16 +696,24 @@ struct Seg {
     id: String,
     /// The key its opened/folded state is kept under.
     store: String,
+    /// Its replies, from the first step drawn.
     replies: Vec<Message>,
+    /// For each of those: which of the turn's replies it is, and where its
+    /// first part here sits in that reply (so a part keeps its key as the
+    /// cut moves).
+    at: Vec<(usize, usize)>,
+    /// Steps before the ones drawn.
+    hidden: usize,
+    /// The errors among those (a folded round shows its errors).
+    errors: Vec<Part>,
     secs: i64,
     /// An earlier round: the agent went on after it.
     complete: bool,
 }
 
-/// The replies' parts from `from` up to `to` (message, part), or to the end.
-/// A message cut short keeps its own id; its usage (the turn's model, tokens
-/// and cost, shown once) stays only with the round that ends the turn.
-fn slice_replies(replies: &[Message], from: (usize, usize), to: Option<(usize, usize)>, keep_usage: bool) -> Vec<Message> {
+/// The replies' parts from `from` up to `to` (message, part), or to the
+/// end: for each reply with any, which it is and its parts' range.
+fn ranges(replies: &[&Message], from: (usize, usize), to: Option<(usize, usize)>) -> Vec<(usize, usize, usize)> {
     let to = to.unwrap_or((replies.len(), 0));
     let mut out = Vec::new();
     for (mi, m) in replies.iter().enumerate() {
@@ -693,14 +725,43 @@ fn slice_replies(replies: &[Message], from: (usize, usize), to: Option<(usize, u
         if a >= b && !(a == 0 && m.parts.is_empty()) {
             continue;
         }
-        let mut part = m.clone();
-        part.parts = m.parts[a..b.max(a)].to_vec();
-        if !keep_usage {
-            part.usage = None;
-        }
-        out.push(part);
+        out.push((mi, a, b.max(a)));
     }
     out
+}
+
+/// A round over `ranges` of the replies, with the steps `hide` leaves in.
+/// A message cut short keeps its own id; its usage (the turn's model, tokens
+/// and cost, shown once) stays only with the round that ends the turn.
+fn cut(replies: &[&Message], ranges: &[(usize, usize, usize)], id: String, secs: i64, complete: bool, keep_usage: bool, hide: &mut dyn FnMut(&str, usize) -> usize) -> Seg {
+    let total: usize = ranges.iter().map(|r| r.2 - r.1).sum();
+    let hidden = hide(&id, total).min(total);
+    let mut skip = hidden;
+    let mut seg = Seg { store: id.clone(), id, replies: Vec::new(), at: Vec::new(), hidden, errors: Vec::new(), secs, complete };
+    for &(mi, a, b) in ranges {
+        let m = replies[mi];
+        let first = (a + skip).min(b);
+        seg.errors.extend(m.parts[a..first].iter().filter(|p| matches!(p, Part::Error { .. })).cloned());
+        if skip > 0 && first == b {
+            skip -= b - a;
+            continue;
+        }
+        skip = 0;
+        seg.replies.push(Message {
+            id: m.id.clone(),
+            parent_id: m.parent_id.clone(),
+            role: m.role,
+            created_at: m.created_at,
+            agent: m.agent.clone(),
+            model: m.model.clone(),
+            parts: m.parts[first..b].iter().map(lite_part).collect(),
+            usage: if keep_usage { m.usage.clone() } else { None },
+            sidechain: m.sidechain,
+            native_id: m.native_id.clone(),
+        });
+        seg.at.push((mi, first));
+    }
+    seg
 }
 
 /// A round's steps, folded under "Worked for …" (or "Working" while what it
@@ -710,8 +771,14 @@ fn slice_replies(replies: &[Message], from: (usize, usize), to: Option<(usize, u
 #[component]
 fn Segment(
     session_id: String,
+    id: String,
     store: String,
     replies: Vec<Message>,
+    at: Vec<(usize, usize)>,
+    hidden: usize,
+    errors: Vec<Part>,
+    /// Earlier steps asked for by hand, by round.
+    more: Signal<HashMap<String, usize>>,
     secs: i64,
     complete: bool,
     live: bool,
@@ -721,8 +788,9 @@ fn Segment(
     show_reasoning: bool,
     fold_steps: bool,
 ) -> Element {
+    let _m = crate::perf::mark("draw: round");
     let mut chosen = use_signal(|| None::<bool>);
-    let mut steps = use_signal(|| STEP_WINDOW);
+    let mut more = more;
     // The answer: the last text, when nothing the agent did came after it
     // (words before a step are narration, not the answer).
     let mut final_at: Option<(usize, usize)> = None;
@@ -738,14 +806,13 @@ fn Segment(
     // ("Working"). Not while it writes, nor when it was stopped first.
     let finished = (complete || (!live && !stopped)) && final_at.is_some_and(|f| !work_after(f));
     let final_at = final_at.filter(|_| finished);
-    let has_work = replies.iter().enumerate().any(|(mi, m)| m.parts.iter().enumerate().any(|(pi, p)| Some((mi, pi)) != final_at && !matches!(p, Part::Error { .. })));
+    let has_work = hidden > 0 || replies.iter().enumerate().any(|(mi, m)| m.parts.iter().enumerate().any(|(pi, p)| Some((mi, pi)) != final_at && !matches!(p, Part::Error { .. })));
     let working = resting && !complete;
     let label = match worked_for(secs) {
         _ if working => "Working".to_string(),
         s if s.is_empty() || secs > 6 * 3600 => "Worked".to_string(),
         s => format!("Worked for {s}"),
     };
-    let hidden = replies.len().saturating_sub(steps());
     let open = chosen().or_else(|| turns_open(&session_id).into_iter().find(|(k, _)| *k == store).map(|(_, o)| o)).unwrap_or(!(finished && fold_steps));
     let final_mi = final_at.map(|(mi, _)| mi);
     // "Planning next moves": from sending until the agent answers, and
@@ -757,16 +824,21 @@ fn Segment(
             Some(m) => live && !last_is_live(m),
         };
     // What a folded round shows: its errors and its answer, by when they came.
-    let mut folded: Vec<(usize, usize)> = replies
+    let mut shown: Vec<(usize, usize)> = replies
         .iter()
         .enumerate()
         .flat_map(|(mi, m)| m.parts.iter().enumerate().filter(|(_, p)| matches!(p, Part::Error { .. })).map(move |(pi, _)| (mi, pi)))
         .collect();
-    folded.extend(final_at);
-    folded.sort();
-    let folded: Vec<(String, Part)> = folded
-        .into_iter()
-        .map(|(mi, pi)| (if Some((mi, pi)) == final_at { format!("f-{store}") } else { format!("e-{store}-{mi}-{pi}") }, replies[mi].parts[pi].clone()))
+    shown.extend(final_at);
+    shown.sort();
+    let folded: Vec<(String, Part)> = errors
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (format!("e-{store}-h{i}"), p.clone()))
+        .chain(shown.into_iter().map(|(mi, pi)| {
+            let (rmi, base) = at.get(mi).copied().unwrap_or((mi, 0));
+            (if Some((mi, pi)) == final_at { format!("f-{store}") } else { format!("e-{store}-{rmi}-{}", base + pi) }, replies[mi].parts[pi].clone())
+        }))
         .collect();
     let n = replies.len();
     rsx! {
@@ -791,10 +863,19 @@ fn Segment(
         super::Collapse { open: live || open, class: "trace".to_string(),
             // The newest steps; a long round shows earlier ones on demand.
             if hidden > 0 {
-                button { class: "load-earlier", onclick: move |e| { e.stop_propagation(); steps.set(steps() + STEP_WINDOW * 3); }, "Show {hidden} earlier steps" }
+                button { class: "load-earlier",
+                    onclick: {
+                        let id = id.clone();
+                        move |e: MouseEvent| {
+                            e.stop_propagation();
+                            *more.write().entry(id.clone()).or_default() += STEP_WINDOW * 3;
+                        }
+                    },
+                    "Show {hidden} earlier steps"
+                }
             }
-            for (mi, m) in replies.iter().enumerate().skip(hidden) {
-                AssistantMessage { key: "{mi}-{m.id}", session_id: session_id.clone(), msg: m.clone(), streaming: live && mi + 1 == n, show_reasoning, planning: false,
+            for (mi, m) in replies.iter().enumerate() {
+                AssistantMessage { key: "{at[mi].0}-{m.id}", session_id: session_id.clone(), msg: m.clone(), base: at[mi].1, streaming: live && mi + 1 == n, show_reasoning, planning: false,
                     skip_final: finished && Some(mi) == final_mi, drop_errors: finished }
             }
         }
@@ -822,6 +903,8 @@ fn Segment(
 #[component]
 fn TurnView(
     session_id: String,
+    /// Which of the chat's turns it is.
+    index: usize,
     start: usize,
     end: usize,
     fp: u64,
@@ -839,85 +922,33 @@ fn TurnView(
     #[props(default = true)]
     fold_steps: bool,
 ) -> Element {
+    let _m = crate::perf::mark("draw: turn");
     let app = use_app();
     let _ = fp;
-    let Some((turn, feedback, stopped, cuts)) = app.peek_session(&session_id, |s| {
-        let end = end.min(s.messages.len());
-        let start = start.min(end);
-        let t = build_turn(&s.messages[start..end]);
-        let fb = t
-            .replies
-            .last()
-            .and_then(|m| s.extra.get(&format!("feedback:{}", m.id)))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        // Stopped by the user, or failed, before the agent finished.
-        let stopped = t.replies.last().is_some_and(|m| s.extra.contains_key(&format!("stopped:{}", m.id)));
-        // Where the reply rested with its answer given (and went on later).
-        let cuts: Vec<(usize, crate::state::Round)> = t
-            .replies
-            .iter()
-            .enumerate()
-            .flat_map(|(mi, m)| {
-                let rounds: Vec<crate::state::Round> = s.extra.get(&format!("rounds:{}", m.id)).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-                rounds.into_iter().map(move |r| (mi, r))
-            })
-            .collect();
-        (t, fb, stopped, cuts)
+    // Earlier steps asked for by hand, by round; and where each round's cut
+    // was, which holds while the reader is inside this turn.
+    let more = use_signal(HashMap::<String, usize>::new);
+    let cuts = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(HashMap::<String, usize>::new())));
+    let held = crate::keep::value::<Scrolled>(&session_id, "scroll").is_some_and(|k| k.turn == index);
+    let asked = more.read().clone();
+    let Some(turn) = app.peek_session(&session_id, |s| {
+        let mut cuts = cuts.borrow_mut();
+        draw_turn(s, start, end, started, ended, live, waiting, &mut |id, total| {
+            let hidden = hidden_steps(total, asked.get(id).copied().unwrap_or(0), cuts.get(id).copied().filter(|_| held));
+            cuts.insert(id.to_string(), hidden);
+            hidden
+        })
     }) else {
         return rsx! {};
     };
-    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok().map(|t| t.with_timezone(&chrono::Utc));
-    let turn_key = turn.user.as_ref().or(turn.replies.first()).map(|m| m.id.clone()).unwrap_or_default();
-    // The turn in rounds: each time the agent gave its answer and rested on
-    // work it started, then went on, a round ends. Each folds on its own
-    // under "Worked for …", its answer below it.
-    let mut segs: Vec<Seg> = Vec::new();
-    let (mut from, mut t0) = ((0usize, 0usize), started);
-    for (mi, r) in cuts {
-        let Some(m) = turn.replies.get(mi) else { continue };
-        let to = (mi, r.at.min(m.parts.len()));
-        let rested = at(&r.rested).unwrap_or(ended);
-        if to <= from {
-            continue;
-        }
-        let id = format!("{turn_key}@{}.{}", from.0, from.1);
-        segs.push(Seg { store: id.clone(), id, replies: slice_replies(&turn.replies, from, Some(to), false), secs: (rested - t0).num_seconds(), complete: true });
-        from = to;
-        t0 = r.resumed.as_deref().and_then(at).unwrap_or(rested);
-    }
-    let rest = slice_replies(&turn.replies, from, None, true);
-    let tail = !rest.is_empty() || segs.is_empty() || live || waiting;
-    if tail {
-        let id = format!("{turn_key}@{}.{}", from.0, from.1);
-        // A round after a rest is timed from when it went on: one under a
-        // second still shows its time ("Worked for 1s"), not a bare "Worked".
-        let secs = (ended - t0).num_seconds();
-        let secs = if from != (0, 0) { secs.max(1) } else { secs };
-        segs.push(Seg { store: id.clone(), id, replies: rest, secs, complete: false });
-    } else if let Some(s) = segs.last_mut() {
-        // Rested and nothing since: that round is the one now (still
-        // "Working" while its work runs).
-        s.complete = false;
-        if let Some(m) = turn.replies.last() {
-            if let Some(last) = s.replies.last_mut() {
-                last.usage = m.usage.clone();
-            }
-        }
-    }
-    // The first round keeps the turn's own key (what was opened by hand
-    // before rounds were told apart stays so).
-    if let Some(s) = segs.first_mut() {
-        s.store = turn_key.clone();
-    }
-    let n_segs = segs.len();
-    let last_reply = turn.replies.last().cloned();
+    let (feedback, stopped) = (turn.feedback, turn.stopped);
+    let n_segs = turn.segs.len();
+    let last_reply = turn.last;
     // Each turn is its own box so its sticky prompt card scrolls away when
     // the next prompt arrives (instead of stacking under it).
     rsx! {
         div { class: if live { "turn live" } else { "turn" },
-        if let Some(u) = turn.user.clone() {
+        if let Some(u) = turn.user {
             UserMessage { key: "{u.id}", session_id: session_id.clone(), msg: u }
         }
         for m in turn.system.iter() {
@@ -928,15 +959,20 @@ fn TurnView(
                 }
             }
         }
-        for (k, seg) in segs.into_iter().enumerate() {
+        for (k, seg) in turn.segs.into_iter().enumerate() {
             {
                 let now = k + 1 == n_segs;
                 rsx! {
                     Segment {
                         key: "{seg.id}",
                         session_id: session_id.clone(),
+                        id: seg.id,
                         store: seg.store,
                         replies: seg.replies,
+                        at: seg.at,
+                        hidden: seg.hidden,
+                        errors: seg.errors,
+                        more,
                         secs: seg.secs,
                         complete: seg.complete,
                         live: live && now,
@@ -958,11 +994,10 @@ fn TurnView(
             }
         }
         if !live {
-            if let Some(m) = last_reply {
+            if let Some((mid, text)) = last_reply {
                 {
                     let fb = feedback.clone();
-                    let text = m.text();
-                    let (sid1, sid2, sid3, mid1, mid2, mid3) = (session_id.clone(), session_id.clone(), session_id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
+                    let (sid1, sid2, sid3, mid1, mid2, mid3) = (session_id.clone(), session_id.clone(), session_id.clone(), mid.clone(), mid.clone(), mid);
                     let when = crate::state::rel_time(ended);
                     let ago = if when == "now" { "just now".to_string() } else { format!("{when} ago") };
                     let up = fb == "up";
@@ -1288,21 +1323,22 @@ fn is_explore(t: &ToolCall) -> bool {
     matches!(t.kind, ToolKind::Read | ToolKind::Search | ToolKind::Fetch | ToolKind::WebSearch) && t.diffs.is_empty()
 }
 
-fn group_parts(parts: &[Part]) -> Vec<Item> {
+/// What a reply's parts draw as, each with where it starts among them.
+fn group_parts(parts: &[(usize, &Part)]) -> Vec<(usize, Item)> {
     // Only the newest to-do list of a message is shown: each update repeats
     // it, and imports keep both the list and the call that wrote it.
     let is_todo = |p: &Part| matches!(p, Part::Plan { .. }) || matches!(p, Part::Tool(t) if t.kind == ToolKind::Todo);
-    let last_todo = parts.iter().rposition(is_todo);
-    let mut out: Vec<Item> = Vec::new();
-    for (i, p) in parts.iter().enumerate() {
+    let last_todo = parts.iter().rposition(|(_, p)| is_todo(p));
+    let mut out: Vec<(usize, Item)> = Vec::new();
+    for (k, (i, p)) in parts.iter().enumerate() {
         match p {
             Part::Tool(t) if t.kind == ToolKind::Think => {}
-            p if is_todo(p) && Some(i) != last_todo => {}
+            p if is_todo(p) && Some(k) != last_todo => {}
             Part::Tool(t) if is_explore(t) => match out.last_mut() {
-                Some(Item::Explore(v)) => v.push(t.clone()),
-                _ => out.push(Item::Explore(vec![t.clone()])),
+                Some((_, Item::Explore(v))) => v.push(t.clone()),
+                _ => out.push((*i, Item::Explore(vec![t.clone()]))),
             },
-            other => out.push(Item::Part(other.clone())),
+            other => out.push((*i, Item::Part((*other).clone()))),
         }
     }
     out
@@ -1312,6 +1348,11 @@ fn group_parts(parts: &[Part]) -> Vec<Item> {
 pub fn AssistantMessage(
     session_id: String,
     msg: Message,
+    /// Where `msg`'s first part sits in the whole reply (when only its
+    /// newest parts are drawn): each part's key counts from there, so it
+    /// stays the same part as earlier ones leave.
+    #[props(default)]
+    base: usize,
     streaming: bool,
     show_reasoning: bool,
     #[props(default = false)] skip_final: bool,
@@ -1320,18 +1361,12 @@ pub fn AssistantMessage(
     #[props(default = true)]
     planning: bool,
 ) -> Element {
-    let mut parts = msg.parts.clone();
-    if drop_errors {
-        // Shown below the folded steps instead.
-        parts.retain(|p| !matches!(p, Part::Error { .. }));
-    }
-    if skip_final {
-        // Inside "Worked for…": everything except the answer and errors.
-        if let Some(i) = parts.iter().rposition(|p| matches!(p, Part::Text { text } if !text.trim().is_empty())) {
-            parts.remove(i);
-        }
-        parts.retain(|p| !matches!(p, Part::Error { .. }));
-    }
+    let _m = crate::perf::mark("draw: reply");
+    // Inside "Worked for…": everything except the answer and errors (those
+    // show below the folded steps instead).
+    let answer = if skip_final { msg.parts.iter().rposition(|p| matches!(p, Part::Text { text } if !text.trim().is_empty())) } else { None };
+    let no_errors = drop_errors || skip_final;
+    let parts: Vec<(usize, &Part)> = msg.parts.iter().enumerate().filter(|(i, p)| Some(*i) != answer && !(no_errors && matches!(p, Part::Error { .. }))).collect();
     let items = group_parts(&parts);
     let n = items.len();
     let meta = msg.usage.as_ref().map(|u| {
@@ -1350,15 +1385,15 @@ pub fn AssistantMessage(
     });
     rsx! {
         div { class: "a-block",
-            for (i, it) in items.into_iter().enumerate() {
+            for (k, (i, it)) in items.into_iter().enumerate() {
                 match it {
-                    Item::Explore(tools) => rsx! { ExploreGroup { key: "{msg.id}-{i}", tools } },
+                    Item::Explore(tools) => rsx! { ExploreGroup { key: "{msg.id}-{base + i}", tools } },
                     Item::Part(p) => rsx! {
                         PartView {
-                            key: "{msg.id}-{i}",
+                            key: "{msg.id}-{base + i}",
                             session_id: session_id.clone(),
                             part: p,
-                            live: streaming && i + 1 == n,
+                            live: streaming && k + 1 == n,
                             show_reasoning,
                         }
                     },
@@ -1386,6 +1421,7 @@ fn last_is_live(m: &Message) -> bool {
 
 #[component]
 pub fn PartView(session_id: String, part: Part, live: bool, show_reasoning: bool) -> Element {
+    let _m = crate::perf::mark("draw: part");
     let app = use_app();
     match part {
         Part::Text { text } => {
@@ -2215,6 +2251,55 @@ mod tests {
     use lary_core::{ToolCall, ToolKind};
     use serde_json::json;
 
+    /// A round draws its newest steps: the cut moves a block at a time,
+    /// earlier ones come back when asked for, and nothing goes while the
+    /// reader is inside the turn (up to a limit).
+    #[test]
+    fn a_round_draws_its_newest_steps() {
+        use super::{hidden_steps, STEP_BLOCK, STEP_HELD_MAX, STEP_WINDOW};
+        assert_eq!(hidden_steps(STEP_WINDOW, 0, None), 0);
+        assert_eq!(hidden_steps(STEP_WINDOW + STEP_BLOCK - 1, 0, None), 0);
+        assert_eq!(hidden_steps(STEP_WINDOW + STEP_BLOCK, 0, None), STEP_BLOCK);
+        assert_eq!(hidden_steps(1000, 0, None), 1000 - STEP_WINDOW);
+        // Asked for more: they show.
+        assert_eq!(hidden_steps(1000, 240, None), 1000 - STEP_WINDOW - 240);
+        assert_eq!(hidden_steps(100, 240, None), 0);
+        // The reader is inside: the cut stays where it was...
+        assert_eq!(hidden_steps(1000, 0, Some(400)), 400);
+        // ...until the turn holds far more than they could be reading.
+        assert_eq!(hidden_steps(5000, 0, Some(400)), 5000 - STEP_HELD_MAX);
+        // It never moves back by itself either.
+        assert_eq!(hidden_steps(300, 0, Some(400)), 220);
+    }
+
+    /// A long reply as drawn: only its newest parts are copied out, each
+    /// knows where it sits in the whole reply (so it keeps its key as the
+    /// cut moves), and an error among the earlier ones isn't lost.
+    #[test]
+    fn a_long_reply_is_drawn_from_its_tail() {
+        use lary_core::{Message, Part, Role, Session};
+        let mut s = Session::new(lary_core::AgentKind::ClaudeCode, None);
+        s.messages.push(Message::new(Role::User, vec![Part::Text { text: "go".into() }]));
+        let mut parts: Vec<Part> = (0..500).map(|i| Part::Text { text: format!("step {i}") }).collect();
+        parts[3] = Part::Error { message: "early failure".into() };
+        s.messages.push(Message::new(Role::Assistant, parts));
+        let t = s.messages[0].created_at;
+        let d = super::draw_turn(&s, 0, 2, t, t, true, false, &mut |_, total| super::hidden_steps(total, 0, None));
+        assert_eq!(d.segs.len(), 1);
+        let g = &d.segs[0];
+        assert_eq!(g.hidden, 420);
+        assert_eq!(g.replies.len(), 1);
+        assert_eq!(g.replies[0].parts.len(), 80);
+        assert_eq!(g.at, vec![(0, 420)]);
+        assert!(matches!(&g.replies[0].parts[0], Part::Text { text } if text == "step 420"));
+        assert_eq!(g.errors.len(), 1);
+        // Everything, when asked for.
+        let d = super::draw_turn(&s, 0, 2, t, t, true, false, &mut |_, _| 0);
+        assert_eq!(d.segs[0].replies[0].parts.len(), 500);
+        assert_eq!(d.segs[0].at, vec![(0, 0)]);
+        assert!(d.segs[0].errors.is_empty());
+    }
+
     /// What drawing a big chat's newest turn costs each time it's written
     /// to: `LARY_STRESS_SESSION=<file.lsf.jsonl> cargo test -- --ignored
     /// newest_turn_cost --nocapture`.
@@ -2234,21 +2319,85 @@ mod tests {
             std::hint::black_box(super::turn_fp(msgs, None));
         }
         println!("fingerprint {:?} each", t1.elapsed() / n);
+        // The turn as drawn (its newest steps), as each update draws it.
+        let draw = || super::draw_turn(&s, last.start, last.end, msgs[0].created_at, s.updated_at, true, false, &mut |_, total| super::hidden_steps(total, 0, None));
         let t2 = std::time::Instant::now();
-        let mut a = super::build_turn(msgs);
+        let mut a = draw();
         for _ in 1..n {
-            a = std::hint::black_box(super::build_turn(msgs));
+            a = std::hint::black_box(draw());
         }
-        println!("build_turn {:?} each ({} replies, {} parts)", t2.elapsed() / n, a.replies.len(), a.replies.iter().map(|m| m.parts.len()).sum::<usize>());
-        let b = super::build_turn(msgs);
+        let parts = |d: &super::Drawn| d.segs.iter().flat_map(|g| g.replies.iter()).map(|m| m.parts.len()).sum::<usize>();
+        let all: usize = msgs.iter().map(|m| m.parts.len()).sum();
+        println!("draw_turn {:?} each ({} rounds, {} of {} parts drawn)", t2.elapsed() / n, a.segs.len(), parts(&a), all);
+        let b = draw();
         let t3 = std::time::Instant::now();
         for _ in 0..n {
-            std::hint::black_box(a.replies == b.replies);
+            std::hint::black_box(a.segs.iter().zip(b.segs.iter()).all(|(x, y)| x.replies == y.replies));
         }
         println!("compare {:?} each", t3.elapsed() / n);
         let full: usize = msgs.iter().map(|m| serde_json::to_string(m).map(|x| x.len()).unwrap_or(0)).sum();
-        let lite: usize = a.replies.iter().map(|m| serde_json::to_string(m).map(|x| x.len()).unwrap_or(0)).sum();
-        println!("turn {:.1} MB as stored, {:.1} MB as drawn", full as f64 / 1e6, lite as f64 / 1e6);
+        let lite: usize = a.segs.iter().flat_map(|g| g.replies.iter()).map(|m| serde_json::to_string(m).map(|x| x.len()).unwrap_or(0)).sum();
+        println!("turn {:.1} MB as stored, {:.2} MB as drawn", full as f64 / 1e6, lite as f64 / 1e6);
+        // What one streamed update costs the transcript: the shown turns'
+        // fingerprints, then the newest turn built and compared.
+        let t4 = std::time::Instant::now();
+        for _ in 0..n {
+            for sp in spans.iter().rev().take(super::TURN_WINDOW) {
+                std::hint::black_box(super::turn_fp(&s.messages[sp.start..sp.end], None));
+            }
+        }
+        println!("update: fingerprints of shown turns {:?} each", t4.elapsed() / n);
+        // What one save costs: the copy (on the window's thread), then the
+        // text and the file (off it).
+        let t5 = std::time::Instant::now();
+        let copy = s.clone();
+        let copied = t5.elapsed();
+        let t6 = std::time::Instant::now();
+        let text = copy.to_jsonl();
+        println!("save: copy {:?}, to text {:?} ({:.1} MB)", copied, t6.elapsed(), text.len() as f64 / 1e6);
+        let t7 = std::time::Instant::now();
+        for _ in 0..5 {
+            std::hint::black_box(s.summary());
+        }
+        println!("sidebar row (summary) {:?} each", t7.elapsed() / 5);
+    }
+
+    /// What a chat costs in memory: loaded, copied for a save, written, and
+    /// as the transcript draws it. Run alone (`--ignored memory_cost`) with
+    /// `LARY_STRESS_SESSION` naming an `.lsf.jsonl` file.
+    #[test]
+    #[ignore]
+    fn memory_cost() {
+        let Ok(path) = std::env::var("LARY_STRESS_SESSION") else { return };
+        let mb = || crate::perf::private_bytes() as f64 / 1e6;
+        let m0 = mb();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let m1 = mb();
+        let s = lary_core::Session::from_jsonl(&text).unwrap();
+        let m2 = mb();
+        drop(text);
+        let m3 = mb();
+        println!("file {:.0} MB; reading it +{:.0}; parsing +{:.0} (peak {:.0} over the start); the chat itself holds {:.0} MB", m1 - m0, m1 - m0, m2 - m1, m2 - m0, m3 - m0);
+        let copy = s.clone();
+        let m4 = mb();
+        let out = copy.to_jsonl();
+        let m5 = mb();
+        drop(out);
+        drop(copy);
+        let m6 = mb();
+        println!("a save: the copy +{:.0}, as text +{:.0}, kept after it's written +{:.0}", m4 - m3, m5 - m4, m6 - m3);
+        let spans = super::turn_spans(&s.messages);
+        let drawn: Vec<_> = spans
+            .iter()
+            .rev()
+            .take(super::TURN_WINDOW)
+            .map(|sp| super::draw_turn(&s, sp.start, sp.end, s.messages[sp.start].created_at, s.updated_at, false, false, &mut |_, total| super::hidden_steps(total, 0, None)))
+            .collect();
+        let m7 = mb();
+        println!("the turns it draws ({}): +{:.0}", drawn.len(), m7 - m6);
+        drop(drawn);
+        drop(s);
+        println!("after the chat is let go: {:.0} over the start", mb() - m0);
     }
 
     fn call(name: &str, kind: ToolKind, input: serde_json::Value) -> ToolCall {

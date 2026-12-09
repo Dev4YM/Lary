@@ -12,6 +12,9 @@
 //! accounts/<id>/         isolated config dirs for multi-account CLIs
 //! media/<hash>.<ext>     pictures chats hold (screenshots, images), one
 //!                        file each, the chats keeping where they are
+//! subs/<hash>.jsonl.gz   finished subagents' transcripts, one file each
+//!                        (its messages a line each, compressed), the chat
+//!                        keeping a digest of it and where it is
 //! ```
 
 use std::collections::BTreeMap;
@@ -22,7 +25,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::lsf::{Session, SessionSummary, LSF_EXT_JSONL};
+use crate::lsf::{Message, Part, Session, SessionSummary, Sub, ToolCall, LSF_EXT_JSONL};
 
 pub fn data_root() -> PathBuf {
     // `LARRIER_HOME` from before the rename still works.
@@ -302,45 +305,68 @@ impl Store {
         let t = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
         let mut s = Session::from_jsonl(&t)?;
         drop(t);
-        // Pictures still inside its file (saved before they went to files of
-        // their own) go out now, once: the file is written again without them.
-        if self.move_media_out(&mut s.messages) {
-            if let Err(e) = atomic_write(&p, s.to_jsonl().as_bytes()) {
-                tracing::warn!("couldn't rewrite {} without its pictures: {e}", p.display());
+        // Pictures and finished subagents' transcripts still inside its
+        // file (saved before they had files of their own) go out now, once:
+        // the file is written again without them.
+        let pictures = self.move_media_out(&mut s.messages);
+        let subs = !self.move_subs_out(&mut s.messages).is_empty();
+        if pictures || subs {
+            if let Err(e) = write_session(&p, &s) {
+                tracing::warn!("couldn't rewrite {} without its pictures and subagents' transcripts: {e}", p.display());
             }
         }
         Ok(s)
     }
 
     pub fn save(&self, session: &Session) -> Result<()> {
-        // Never a picture inside the file: one still inline goes to its own.
+        self.save_moving(session).map(|_| ())
+    }
+
+    /// Save `session`. Its file never holds a picture or a finished
+    /// subagent's transcript: one still inside `session` goes to a file of
+    /// its own first. Returns the transcripts that moved, for whoever holds
+    /// the chat in memory to let go of them too ([`apply_moved`]).
+    pub fn save_moving(&self, session: &Session) -> Result<Vec<Moved>> {
         let light;
-        let session = if has_inline_media(&session.messages) {
+        let mut moved = Vec::new();
+        let session = if has_inline_media(&session.messages) || session.messages.iter().any(|m| m.tool_calls().any(movable)) {
+            // (A copy shares its subagents' transcripts: nothing big is copied.)
             let mut c = session.clone();
             self.move_media_out(&mut c.messages);
+            moved = self.move_subs_out(&mut c.messages);
+            // What moved is told by the transcript the caller holds (moving
+            // a picture out of one makes a copy of it).
+            for m in moved.iter_mut() {
+                if let Some(t) = session.messages.iter().flat_map(|x| x.tool_calls()).find(|t| t.id == m.tool_id) {
+                    if !has_inline_media(&t.subagent) {
+                        m.was = t.subagent.clone();
+                    }
+                }
+            }
             light = c;
             &light
         } else {
             session
         };
-        atomic_write(&self.session_path(&session.id), session.to_jsonl().as_bytes())?;
+        write_session(&self.session_path(&session.id), session)?;
         let summary = session.summary();
         self.with_index(|m| {
             m.insert(summary.id.clone(), summary);
             self.flush_index(m);
         });
-        Ok(())
+        Ok(moved)
     }
 
     /// Save many sessions with a single index flush (bulk import).
     pub fn save_many(&self, sessions: &[Session]) -> Result<()> {
         for s in sessions {
-            if has_inline_media(&s.messages) {
+            if has_inline_media(&s.messages) || s.messages.iter().any(|m| m.tool_calls().any(movable)) {
                 let mut c = s.clone();
                 self.move_media_out(&mut c.messages);
-                atomic_write(&self.session_path(&s.id), c.to_jsonl().as_bytes())?;
+                self.move_subs_out(&mut c.messages);
+                write_session(&self.session_path(&s.id), &c)?;
             } else {
-                atomic_write(&self.session_path(&s.id), s.to_jsonl().as_bytes())?;
+                write_session(&self.session_path(&s.id), s)?;
             }
         }
         self.with_index(|m| {
@@ -510,7 +536,12 @@ impl Store {
                 for i in t.images.iter_mut() {
                     moved |= self.media_part(i);
                 }
-                moved | self.move_media_out(&mut t.subagent)
+                // (Its subagent's transcript is shared: touched only when
+                // it holds a picture to move.)
+                if has_inline_media(&t.subagent) {
+                    moved |= self.move_media_out(&mut t.subagent);
+                }
+                moved
             }
             _ => false,
         }
@@ -543,32 +574,144 @@ impl Store {
         Some(path.to_string_lossy().to_string())
     }
 
-    /// Pictures no chat (nor a deleted one, still restorable) refers to any
-    /// more go; one written in the last hour stays (a chat may be about to
-    /// be saved with it).
+    /// Where finished subagents' transcripts are kept, a file each.
+    pub fn subs_dir(&self) -> PathBuf {
+        self.root.join(SUBS_DIR)
+    }
+
+    /// Each finished subagent's transcript in `msgs` goes to a file of its
+    /// own, the call keeping its [`digest`](crate::lsf::digest) and where
+    /// the file is. A chat's subagents are most of what it weighs (four
+    /// fifths of a long one): without them it's small to hold in memory,
+    /// quick to open and quick to save, and each transcript is written once,
+    /// not again with every save of its chat. Named by what it holds, so the
+    /// same transcript is one file however many chats have it (a fork, a
+    /// copy). One still running stays where it is, and so does a short one.
+    /// Returns what moved.
+    pub fn move_subs_out(&self, msgs: &mut [Message]) -> Vec<Moved> {
+        let mut todo: Vec<(usize, usize)> = Vec::new();
+        for (mi, m) in msgs.iter().enumerate() {
+            for (pi, p) in m.parts.iter().enumerate() {
+                if matches!(p, Part::Tool(t) if movable(t)) {
+                    todo.push((mi, pi));
+                }
+            }
+        }
+        if todo.is_empty() {
+            return Vec::new();
+        }
+        let subs: Vec<&Sub> = todo
+            .iter()
+            .map(|&(mi, pi)| match &msgs[mi].parts[pi] {
+                Part::Tool(t) => &t.subagent,
+                _ => unreachable!(),
+            })
+            .collect();
+        // Several at a time: a long chat opened for the first time since
+        // has a hundred to write.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let names: Vec<Mutex<Option<String>>> = subs.iter().map(|_| Mutex::new(None)).collect();
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 6).min(subs.len());
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(sub) = subs.get(i) else { break };
+                    *names[i].lock().unwrap() = self.write_sub(sub);
+                });
+            }
+        });
+        let names: Vec<Option<String>> = names.into_iter().map(|n| n.into_inner().unwrap()).collect();
+        let mut moved = Vec::new();
+        for ((mi, pi), at) in todo.into_iter().zip(names) {
+            let (Some(at), Part::Tool(t)) = (at, &mut msgs[mi].parts[pi]) else { continue };
+            let digest = crate::lsf::digest(t);
+            let was = std::mem::replace(&mut t.subagent, digest.clone());
+            t.subagent_at = Some(at.clone());
+            moved.push(Moved { tool_id: t.id.clone(), was, digest, at });
+        }
+        moved
+    }
+
+    /// Write a transcript to its file (unless it's there already, or too
+    /// short to be worth one), returning where it is (`subs/<name>`).
+    fn write_sub(&self, sub: &[Message]) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        let mut raw = Vec::new();
+        for m in sub {
+            serde_json::to_writer(&mut raw, m).ok()?;
+            raw.push(b'\n');
+        }
+        if raw.len() < SUB_INLINE_MAX {
+            return None;
+        }
+        let name: String = Sha256::digest(&raw).iter().take(16).map(|b| format!("{b:02x}")).collect();
+        let path = self.subs_dir().join(format!("{name}.{SUB_EXT}"));
+        if !path.exists() {
+            let mut gz = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 5), flate2::Compression::fast());
+            gz.write_all(&raw).ok()?;
+            let packed = gz.finish().ok()?;
+            // (Two calls with the same transcript may write it at once.)
+            if atomic_write(&path, &packed).is_err() && !path.exists() {
+                return None;
+            }
+        }
+        Some(format!("{SUBS_DIR}/{name}"))
+    }
+
+    /// A transcript from its file (`at` as a call's `subagent_at`).
+    pub fn read_sub(&self, at: &str) -> Option<Vec<Message>> {
+        read_sub_in(&self.root, at)
+    }
+
+    /// Every transcript of `msgs` back inside its call (to export a chat
+    /// whole, in one file).
+    pub fn inline_subs(&self, msgs: &mut [Message]) {
+        for m in msgs.iter_mut() {
+            for t in m.tool_calls_mut() {
+                if let Some(at) = t.subagent_at.take() {
+                    match self.read_sub(&at) {
+                        Some(sub) => t.subagent = sub.into(),
+                        None => t.subagent_at = Some(at),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Remove pictures and subagents' transcripts no chat refers to any
+    /// more (chats in the trash keep theirs). Ones written in the last hour
+    /// stay, whoever refers to them: a chat may hold one it hasn't saved
+    /// yet. Run after chats are deleted for good.
     pub fn sweep_media(&self) {
-        let Ok(rd) = std::fs::read_dir(self.media_dir()) else { return };
-        let files: Vec<_> = rd.flatten().collect();
-        if files.is_empty() {
+        let list = |dir: PathBuf| -> Vec<std::fs::DirEntry> { std::fs::read_dir(dir).map(|rd| rd.flatten().collect()).unwrap_or_default() };
+        let (pictures, subs) = (list(self.media_dir()), list(self.subs_dir()));
+        if pictures.is_empty() && subs.is_empty() {
             return;
         }
-        let mut used = std::collections::HashSet::new();
+        let (mut used, mut used_subs) = (std::collections::HashSet::new(), std::collections::HashSet::new());
         for dir in [self.sessions_dir(), self.trash_dir()] {
             let Ok(rd) = std::fs::read_dir(dir) else { continue };
             for e in rd.flatten() {
                 if !e.path().to_string_lossy().ends_with(LSF_EXT_JSONL) {
                     continue;
                 }
+                // (Unsure what's referred to: nothing is removed.)
                 let Ok(t) = std::fs::read_to_string(e.path()) else { return };
-                media_names(&t, &mut used);
+                names_after(&t, "media", &mut used);
+                names_after(&t, SUBS_DIR, &mut used_subs);
             }
         }
         let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        for e in files {
-            let stem = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let recent = e.metadata().and_then(|m| m.modified()).map(|t| t > hour_ago).unwrap_or(true);
-            if !used.contains(&stem) && !recent {
-                let _ = std::fs::remove_file(e.path());
+        for (files, used) in [(pictures, &used), (subs, &used_subs)] {
+            for e in files {
+                let name = e.file_name().to_string_lossy().to_string();
+                let stem = name.split('.').next().unwrap_or_default();
+                let recent = e.metadata().and_then(|m| m.modified()).map(|t| t > hour_ago).unwrap_or(true);
+                if !used.contains(stem) && !recent {
+                    let _ = std::fs::remove_file(e.path());
+                }
             }
         }
     }
@@ -612,6 +755,106 @@ impl Store {
 /// its own; a small one (an icon) stays in the chat.
 const MEDIA_INLINE_MAX: usize = 16 * 1024;
 
+/// The folder finished subagents' transcripts are kept in.
+pub const SUBS_DIR: &str = "subs";
+const SUB_EXT: &str = "jsonl.gz";
+/// A transcript shorter than this (as JSON) stays inside its chat: a file
+/// and a digest for it would save nothing.
+const SUB_INLINE_MAX: usize = 6 * 1024;
+
+/// A finished subagent's transcript that went to a file of its own.
+pub struct Moved {
+    /// The call that started the subagent.
+    pub tool_id: String,
+    /// The transcript that was written: the very one (see [`Sub::same`]).
+    pub was: Sub,
+    /// What the call holds in its place, and where the file is.
+    pub digest: Sub,
+    pub at: String,
+}
+
+/// Whether `t` holds a subagent's transcript that can be a file of its own:
+/// a whole one, of a subagent that's done.
+fn movable(t: &ToolCall) -> bool {
+    t.subagent_at.is_none() && !t.subagent.is_empty() && !crate::lsf::is_digest(&t.subagent) && !t.is_active() && !crate::lsf::any_active(&t.subagent)
+}
+
+/// Let go of the transcripts `moved` names in a chat held in memory: each
+/// call still holding the very transcript that was written keeps its digest
+/// and where the file is instead. One that changed since stays (the next
+/// save writes it again). Returns whether anything changed.
+pub fn apply_moved(msgs: &mut [Message], moved: Vec<Moved>) -> bool {
+    let mut any = false;
+    for m in moved {
+        if let Some(t) = msgs.iter_mut().rev().flat_map(|x| x.tool_calls_mut()).find(|t| t.id == m.tool_id) {
+            if t.subagent_at.is_none() && t.subagent.same(&m.was) {
+                t.subagent = m.digest;
+                t.subagent_at = Some(m.at);
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+fn sub_file(root: &Path, at: &str) -> Option<PathBuf> {
+    let name = at.strip_prefix(SUBS_DIR)?.strip_prefix('/')?;
+    (name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit())).then(|| root.join(SUBS_DIR).join(format!("{name}.{SUB_EXT}")))
+}
+
+fn read_sub_in(root: &Path, at: &str) -> Option<Vec<Message>> {
+    use std::io::Read;
+    let file = std::fs::File::open(sub_file(root, at)?).ok()?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(std::io::BufReader::new(file)).read_to_string(&mut text).ok()?;
+    Some(text.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+/// A subagent's transcript from its file in Lary's folder (`at` as a call's
+/// `subagent_at`); `None` when the file is gone.
+pub fn read_sub(at: &str) -> Option<Vec<Message>> {
+    read_sub_in(&data_root(), at)
+}
+
+/// Put a call's transcript back inside it from its file: before the
+/// subagent it belongs to goes on (its new steps are added to it).
+pub fn bring_sub_back(t: &mut ToolCall) {
+    if let Some(at) = t.subagent_at.take() {
+        t.subagent = read_sub(&at).map(Sub::from).unwrap_or_default();
+    }
+}
+
+/// Before a call inside a subagent's transcript is changed: if that
+/// transcript is a file of its own by now (the chat holding its digest, in
+/// which the call is found in short), it comes back first.
+pub fn bring_back_around(msgs: &mut [Message], id: &str) {
+    for _ in 0..8 {
+        let Some(path) = crate::lsf::find_tool_path(msgs, id) else { return };
+        let moved = (1..path.len()).find(|n| crate::lsf::tool_at_path_mut(msgs, &path[..*n]).is_some_and(|t| t.subagent_at.is_some()));
+        let Some(n) = moved else { return };
+        if let Some(t) = crate::lsf::tool_at_path_mut(msgs, &path[..n]) {
+            bring_sub_back(t);
+        }
+    }
+}
+
+/// Write a session's file as it goes (to a file beside it, then in its
+/// place): no copy of it as text is held in memory.
+fn write_session(path: &Path, session: &Session) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    {
+        let file = std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, file);
+        session.write_jsonl(&mut out)?;
+        use std::io::Write;
+        out.flush()?;
+    }
+    replace_file(&tmp, path)
+}
+
 /// Whether `msgs` hold a picture inline that should be a file of its own.
 fn has_inline_media(msgs: &[crate::lsf::Message]) -> bool {
     use crate::lsf::{MediaSource, Part};
@@ -635,11 +878,11 @@ fn sniff_image(bytes: &[u8]) -> &'static str {
     }
 }
 
-/// The pictures (their file names, without extension) a chat's text refers
-/// to: `media` then a separator, then 32 hex digits.
-fn media_names(text: &str, out: &mut std::collections::HashSet<String>) {
-    for (i, _) in text.match_indices("media") {
-        let rest = &text[i + "media".len()..];
+/// The files of folder `dir` (`media`, `subs`) that `text` names: each is
+/// named by 32 hex digits.
+fn names_after(text: &str, dir: &str, out: &mut std::collections::HashSet<String>) {
+    for (i, _) in text.match_indices(dir) {
+        let rest = &text[i + dir.len()..];
         let rest = rest.trim_start_matches(['\\', '/']);
         let name: String = rest.chars().take(32).collect();
         if name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -654,10 +897,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    replace_file(&tmp, path)
+}
+
+/// Put the finished file `tmp` in `path`'s place.
+fn replace_file(tmp: &Path, path: &Path) -> Result<()> {
     // On Windows rename fails if the target is momentarily locked; retry.
     let mut last = None;
     for _ in 0..5 {
-        match std::fs::rename(&tmp, path) {
+        match std::fs::rename(tmp, path) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 last = Some(e);
@@ -665,7 +913,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(tmp);
     Err(last.map(anyhow::Error::from).unwrap_or_else(|| anyhow::anyhow!("rename failed")))
 }
 
@@ -800,7 +1048,7 @@ mod tests {
         let mut shot = ToolCall::new("t2", "screenshot", serde_json::json!({}));
         shot.images = vec![img(&big), img(&big)];
         let mut task = ToolCall::new("t1", "Task", serde_json::json!({}));
-        task.subagent = vec![Message::new(crate::lsf::Role::Assistant, vec![Part::Tool(shot)])];
+        task.subagent = vec![Message::new(crate::lsf::Role::Assistant, vec![Part::Tool(shot)])].into();
         let mut s = Session::new(AgentKind::ClaudeCode, None);
         s.push(Message::new(crate::lsf::Role::Assistant, vec![Part::Tool(task), img("iVBORw0KGgo=")]));
         // Written as it was before pictures had files of their own.
@@ -823,6 +1071,76 @@ mod tests {
         // A picture a chat refers to stays when unused ones are swept.
         store.sweep_media();
         assert!(std::path::Path::new(paths[0]).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A finished subagent's transcript is a file of its own: the chat's
+    /// file and the chat in memory keep a digest of it (what its card
+    /// shows, the files it changed, the work it started), it reads back
+    /// whole, one still running stays inside, and it's kept while a chat
+    /// names it.
+    #[test]
+    fn a_finished_subagents_transcript_is_a_file_of_its_own() {
+        use crate::lsf::{digest, is_digest, FileDiff, Part, Role, ToolCall, ToolStatus};
+        let dir = std::env::temp_dir().join(format!("lary-test-{}", crate::lsf::new_id()));
+        let store = Store::open(&dir).unwrap();
+        let long = "the subagent's own words, a long way from short ".repeat(400);
+        let transcript = |id: &str| {
+            let mut edit = ToolCall::new(format!("{id}-edit"), "Edit", serde_json::json!({"file_path": "/r/a.rs"}));
+            edit.status = ToolStatus::Completed;
+            edit.diffs = vec![FileDiff { path: "/r/a.rs".into(), old_text: None, new_text: None, unified: None, added: 3, removed: 1 }];
+            let mut shell = ToolCall::new(format!("{id}-bg"), "Bash", serde_json::json!({"command": "npm run dev", "run_in_background": true}));
+            shell.status = ToolStatus::Completed;
+            shell.output = Some("ready on :3000".into());
+            let mut m = Message::new(Role::Assistant, vec![Part::Text { text: long.clone() }, Part::Tool(edit), Part::Tool(shell), Part::Text { text: "All done.\nThree files reviewed.".into() }]);
+            m.model = Some("claude-haiku-5-5".into());
+            vec![m]
+        };
+        let mut done = ToolCall::new("task-done", "Task", serde_json::json!({"description": "Review"}));
+        done.status = ToolStatus::Completed;
+        done.subagent = transcript("d").into();
+        let mut running = ToolCall::new("task-running", "Task", serde_json::json!({"description": "Still at it"}));
+        running.subagent = transcript("r").into();
+        let mut short = ToolCall::new("task-short", "Task", serde_json::json!({}));
+        short.status = ToolStatus::Completed;
+        short.subagent = vec![Message::new(Role::Assistant, vec![Part::Text { text: "ok".into() }])].into();
+        let mut s = Session::new(AgentKind::ClaudeCode, None);
+        s.push(Message::new(Role::Assistant, vec![Part::Tool(done), Part::Tool(running), Part::Tool(short)]));
+        let before = s.diff_stats();
+        // Saved: the file has the digest, the chat in memory lets go too.
+        let moved = store.save_moving(&s).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].tool_id, "task-done");
+        let on_disk = std::fs::read_to_string(store.session_path(&s.id)).unwrap();
+        assert_eq!(on_disk.matches(&long[..48]).count(), 400, "the finished one's words left the file, the running one's are still in it");
+        assert!(apply_moved(&mut s.messages, moved));
+        let calls: Vec<&ToolCall> = s.messages[0].tool_calls().collect();
+        let (done, running, short) = (calls[0], calls[1], calls[2]);
+        assert!(is_digest(&done.subagent) && done.subagent_at.as_deref().is_some_and(|a| a.starts_with("subs/")));
+        assert!(!is_digest(&running.subagent) && running.subagent_at.is_none());
+        assert!(!is_digest(&short.subagent) && short.subagent_at.is_none(), "a short one stays inside");
+        // What's shown of it is all there.
+        assert_eq!(done.subagent_steps(), 2);
+        assert_eq!(crate::lsf::activity_line(&done.subagent, true).as_deref(), Some("Three files reviewed."));
+        assert_eq!(done.subagent[0].model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(s.diff_stats(), before, "its changes still count");
+        assert!(crate::lsf::find_tool_path(&s.messages, "d-bg").is_some(), "the work it started is still found");
+        assert_eq!(digest(done), done.subagent, "a digest's digest is itself");
+        // The transcript reads back whole.
+        let back = store.read_sub(done.subagent_at.as_deref().unwrap()).unwrap();
+        assert_eq!(back, transcript("d").into_iter().map(|mut m| { m.id = back[0].id.clone(); m.created_at = back[0].created_at; m }).collect::<Vec<_>>());
+        // Loaded again: the same, and nothing is written twice.
+        let again = store.load(&s.id).unwrap();
+        assert_eq!(again.messages[0].tool_calls().next().unwrap().subagent_at, done.subagent_at);
+        assert_eq!(std::fs::read_dir(store.subs_dir()).unwrap().count(), 1);
+        // Exported whole: back inside.
+        let mut whole = again.clone();
+        store.inline_subs(&mut whole.messages);
+        assert_eq!(whole.messages[0].tool_calls().next().unwrap().subagent.len(), 1);
+        assert!(whole.messages[0].tool_calls().next().unwrap().subagent_at.is_none());
+        // Kept while a chat names it; gone once none does (and it's old).
+        store.sweep_media();
+        assert_eq!(std::fs::read_dir(store.subs_dir()).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

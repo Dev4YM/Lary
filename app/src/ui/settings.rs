@@ -1406,6 +1406,7 @@ fn storage_now() -> Vec<Stored> {
         ("Deleted chats", "In the trash until it's emptied", "#94a3b8", vec![root.join("trash")]),
         ("Attachments", "Images and files sent in chats", "var(--blue)", vec![root.join("attachments")]),
         ("Pictures in chats", "Screenshots and images chats hold, a file each", "#d98a3a", vec![root.join("media")]),
+        ("Subagents' work", "What finished subagents did, a file each", "#a3b545", vec![root.join("subs")]),
         ("Browser engine", "What Lary's browser runs on", "#8b5cf6", vec![shared.join("engine"), root.join("browser-engine")]),
         ("Browser data", "Sites' cookies, storage and cache", "#c4a3f7", vec![root.join("browser-view"), root.join("browser"), root.join("browser-chrome")]),
         ("Window data", "The window's own cache", "var(--amber)", vec![root.join("webview")]),

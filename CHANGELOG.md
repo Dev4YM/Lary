@@ -5,6 +5,17 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.59 — 2026-12-09
+
+### Faster
+
+- Lary's window holds less than half the memory and does no work at rest: its engine keeps its memory near what's in use (two long chats streaming side by side: 575 MB down to about 230 MB, at rest 545 MB down to under 200 MB) and gives back what it can once another program has been in front for 20 seconds (chats keep running, the window keeps showing them); the light passing over working labels and a loading page's bar no longer make the window redraw at every refresh of the screen (one lit label cost a sixth of a processor with nothing else going on), an open browser page no longer keeps it busy (42% of a processor, at rest), and your photo and projects' pictures are held at the size they're shown
+
+### Fixed
+
+- Long chats with subagents stay quick and light however long they run: a turn shows its newest steps (the earlier ones on Show earlier steps) and turns out of sight cost the window nothing, so it no longer slows as a turn grows; a finished subagent's work is a file of its own in Lary's folder (its tab reads it, Export puts it back, Storage lists it), so a chat with many subagents is a fraction of its size on disk and in memory and opens several times faster; saving no longer copies the chat or stalls the window (a save of a big chat took over a second every three seconds, now a few hundredths, and the bigger the chat the less often it's saved); with two such chats running side by side Lary's own memory stays in the hundreds of MB (it passed 2 GB) and the window no longer freezes; the working indicators cost the window a fraction of what they did
+- The browser's tabs keep a readable width when there are many and the row scrolls (the wheel too), with the tab you choose brought into view (they were squeezed until they couldn't be told apart or reached)
+- The row under the message box stays on one line in a narrow widget: the branch's name shortens first, then the words beside the numbers go, then the labels, leaving the icons and rings (their tooltips say the rest); "This PC" no longer wraps onto two lines
 ## 0.1.58 — 2026-11-30
 
 ### New

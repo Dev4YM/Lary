@@ -117,6 +117,37 @@ below it.
 - Some tests talk to real installed agents or the network; they're marked
   `#[ignore]` and run with `cargo test -- --ignored`.
 
+## Benchmarks
+
+Lary counts its own work when `LARY_PERF` is set: every ten seconds it
+prints, and writes to `perf.txt` in its data folder, its memory and what
+it spent its time on (drawing each part of the window, taking agents'
+events, saving), with how many times, the total and the longest. A new
+piece of work is counted with `let _m = crate::perf::mark("…");`.
+
+[`scripts/bench`](../scripts/bench) measures the heavy case: two of your
+biggest chats running at once, side by side, with the side panel open.
+
+- `scripts\bench\run.ps1` builds a throwaway home (your settings without
+  your accounts, copies of your two biggest chats on a fake agent that
+  streams text, tool calls and six subagents with no model and no network),
+  starts the Lary you built on it, drives it, and prints how long a chat
+  took to open, each switch between the chats, the window's stalls, Lary's
+  processor, memory and bytes written to disk, and its own counters.
+  `-Secs` and `-FakeSeconds` set how long it's driven and how long the
+  agents work; `-Chats` names other chats.
+- `node --experimental-websocket scripts/bench/measure.mjs <label> <seconds> [file.css]`
+  then measures the window as it runs: how busy its main thread is and on
+  what (style, layout, paint, layers, script), frames a second, stalls.
+  With a stylesheet it's added for the measurement only, the quickest way
+  to see what something costs (turn one animation off, compare).
+
+Measure a long turn early and late (a cost that grows with the turn shows
+there), and with both chats running: one idle chat hides most of it. The
+benchmark is for Windows: the window is driven and measured over
+WebView2's DevTools protocol (`LARY_DEVTOOLS_PORT`). `LARY_PERF` works
+everywhere.
+
 ## The browser engine (Windows)
 
 The `cef` crate downloads the Chromium Embedded Framework's SDK for the

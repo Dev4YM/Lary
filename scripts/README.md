@@ -20,3 +20,6 @@ run from any folder. The demo tools need Python 3.10+.
 | [`demo/make_demo.py`](demo/make_demo.py) | Builds a sample Lary home: four git projects, a dozen chats across agents, and a stand-in Claude Code. |
 | [`demo/demo_agent.py`](demo/demo_agent.py) | The stand-in: plays scripted turns over Claude Code's protocol so chats run live without an account. |
 | [`demo/compose_hero.py`](demo/compose_hero.py) | Sets a screenshot on the README backdrop (grainy ink and bone-white light). |
+| [`bench/run.ps1`](bench/run.ps1) | A benchmark run of the heavy case (two of your biggest chats running side by side on a fake agent): the window's stalls, Lary's processor, memory and disk, its own counters. See [docs/building.md](../docs/building.md#benchmarks). |
+| [`bench/measure.mjs`](bench/measure.mjs) | Measures the running window's main thread (style, layout, paint, layers, script), with an optional stylesheet added for the measurement. |
+| [`bench/make_home.py`](bench/make_home.py), [`bench/fake-agent.mjs`](bench/fake-agent.mjs), [`bench/drive.mjs`](bench/drive.mjs), [`bench/watch.ps1`](bench/watch.ps1) | What `run.ps1` uses: the throwaway home, the agent that streams a long turn with no model, the script that drives the window, the sampler. |

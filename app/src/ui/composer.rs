@@ -1680,7 +1680,7 @@ pub fn Composer(
             } else {
                 div { class: "below-composer",
                     if let Some(b) = branch.read().clone().flatten() {
-                        span { class: "env-chip", style: "cursor: default;", title: "Current branch", Icon { i: I::GitBranch, size: 13, stroke: 1.5 } "{b}" }
+                        span { class: "env-chip branch", style: "cursor: default;", title: "Branch: {b}", Icon { i: I::GitBranch, size: 13, stroke: 1.5 } span { class: "lb", "{b}" } }
                     }
                     EnvPicker { open: env_menu, worktree, is_repo, session: true, label: env_text.clone(), folder: env_folder.clone(), existing: existing.clone() }
                     div { class: "grow" }
@@ -3084,7 +3084,7 @@ fn EnvPicker(
                     open.set(true);
                 },
                 Icon { i: if in_tree { I::Layers } else { I::Laptop }, size: 14, stroke: 1.5 }
-                span { {existing_name.clone().filter(|_| in_tree).unwrap_or(label)} }
+                span { class: "lb", {existing_name.clone().filter(|_| in_tree).unwrap_or(label)} }
                 Icon { i: I::ChevronDown, size: 12 }
             }
             Dropdown { open, up: session, class: "env-menu".to_string(),

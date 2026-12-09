@@ -74,16 +74,22 @@ pub fn PlanRing(agent: AgentKind, account_id: Option<String>, usage: Option<Usag
         return rsx! {};
     }
     let peak = limits.iter().map(|w| w.used_pct).fold(0.0, f64::max);
-    let label = match &lead {
-        Some(w) => format!("{:.0}% of {}", w.used_pct, window_noun(&w.name)),
-        None => cost.map(fmt_cost).unwrap_or_else(|| format!("{} tokens", fmt_tokens(used))),
+    // The number, and the words that say what it is (they go first when
+    // the row under the composer runs out of room).
+    let (label, words) = match &lead {
+        Some(w) => (format!("{:.0}%", w.used_pct), format!(" of {}", window_noun(&w.name))),
+        None => match cost {
+            Some(c) => (fmt_cost(c), String::new()),
+            None => (fmt_tokens(used), " tokens".to_string()),
+        },
     };
+    let tip = format!("Plan usage: {label}{words}");
     rsx! {
         div { class: "menu-anchor",
-            button { class: if open() { "meter-btn open" } else { "meter-btn" }, title: "Plan usage",
+            button { class: if open() { "meter-btn open" } else { "meter-btn" }, title: "{tip}",
                 onclick: move |_| open.set(true),
                 Ring { pct: lead.as_ref().map(|w| w.used_pct).unwrap_or(0.0), sev: severity(peak) }
-                span { "{label}" }
+                span { class: "lb", "{label}" span { class: "w", "{words}" } }
             }
             Dropdown { open, up: true, right: true, class: "meter-pop".to_string(),
                 PlanPanel { agent, quota, usage, cost }
@@ -296,15 +302,15 @@ pub fn ContextRing(session_id: String, agent: AgentKind, context: Option<(u64, O
     let Some((used, window)) = context else { return rsx! {} };
     let pct = window.filter(|w| *w > 0).map(|w| used as f64 / w as f64 * 100.0);
     let label = match pct {
-        Some(p) => format!("{p:.0}% context"),
-        None => format!("{} context", fmt_tokens(used)),
+        Some(p) => format!("{p:.0}%"),
+        None => fmt_tokens(used),
     };
     rsx! {
         div { class: "menu-anchor",
-            button { class: if is_open { "meter-btn open" } else { "meter-btn" }, title: "Context window",
+            button { class: if is_open { "meter-btn open" } else { "meter-btn" }, title: "Context window: {label} used",
                 onclick: move |_| open.set(true),
                 Ring { pct: pct.unwrap_or(0.0), sev: severity(pct.unwrap_or(0.0)) }
-                span { "{label}" }
+                span { class: "lb", "{label}" span { class: "w", " context" } }
             }
             Dropdown { open, up: true, right: true, class: "meter-pop".to_string(),
                 ContextPanel { session_id, agent, used, window }

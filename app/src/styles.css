@@ -843,8 +843,24 @@ body.sizing-y, body.sizing-y * { cursor: row-resize !important; user-select: non
 .picker .chev { color: var(--fg-3); display: flex; }
 .send-btn { width: 30px; height: 30px; }
 .send-btn.ready, .send-btn.stop { background: var(--fg); color: var(--pane); }
-.below-composer { display: flex; align-items: center; gap: 2px; padding: 8px 2px 0; }
-.below-composer .grow { flex: 1; }
+.below-composer { display: flex; align-items: center; gap: 2px; padding: 8px 2px 0; container-type: inline-size; min-width: 0; }
+.below-composer .grow { flex: 1 1 0; min-width: 0; }
+/* It stays one line at any width: nothing in it wraps or runs into the
+   next. As the composer narrows (a widget beside others) the branch's name
+   shortens first; then the words that only say what a number is go; then
+   the labels, leaving each icon and ring (its tooltip names it). */
+.below-composer > * { flex-shrink: 0; }
+.below-composer .env-chip, .below-composer .meter-btn { white-space: nowrap; }
+.below-composer > .env-chip.branch { flex: 0 1 auto; min-width: 46px; max-width: 46%; }
+.below-composer > .env-chip.branch > .lb { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.below-composer > .env-chip.branch > svg, .below-composer .env-chip > svg { flex-shrink: 0; }
+@container (max-width: 440px) {
+  .below-composer .meter-btn .w { display: none; }
+}
+@container (max-width: 330px) {
+  .below-composer .menu-anchor > .env-chip > .lb, .below-composer .meter-btn > .lb { display: none; }
+  .below-composer .env-chip, .below-composer .meter-btn { padding: 0 6px; }
+}
 .env-chip { height: 26px; font-size: var(--ui-md); color: var(--fg-2); padding: 0 8px; gap: 6px; }
 .ring { width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--fg-4); margin: 0 4px; }
 .files-bar { margin: 0; border-bottom: 1px solid var(--border); padding: 0 8px 0 16px; height: 34px; }

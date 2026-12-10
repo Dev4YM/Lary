@@ -161,7 +161,10 @@ area:
   shows in the chat at once, whatever Settings say for a busy agent.
   A subagent that finished and is given more to do (Claude Code's
   SendMessage, Codex's follow-ups) runs again in its own row and tab, and
-  the message to it names it ("Messaged Echo test"). Codex's and Cursor's
+  the message to it names it ("Messaged Echo test"): in a later turn or
+  after Lary was restarted too, and whether or not the subagent ran in
+  the background. The message is a step of the agent's, never listed
+  among the terminals. Codex's and Cursor's
   subagents show their work the same way, under the call that started
   them; nothing a subagent says or uses goes into the chat's own reply or
   context.
@@ -199,6 +202,15 @@ area:
   with reasoning effort as a slider, context size, **Fast** and
   **Ultracode**, and **Favorite** (with its place among them once it's
   one). Changing an option on a model not in use switches to it.
+  A chat runs as one account and keeps it: the one you pick for it or,
+  if you pick none, the harness's default at its first message, which is
+  the chat's own from then on. Making another account the default, or
+  setting another chat to another account, never moves it. Pick another
+  account in the card and the chat runs as that one from its next message;
+  if its agent is working at that moment, the reply being written goes on
+  as the account it started with (a running agent can't change its
+  sign-in), the chat says so, and a message you send meanwhile waits in
+  the queue and goes out as the new account once that reply is done.
   Claude Code's models are listed by their real versions (Opus 5.5,
   Sonnet 5.5, …), and its **Default** row names the model the chat's
   account really gets. Codex's efforts end with **Ultra** where it offers
@@ -245,9 +257,15 @@ area:
   **+** attaches files and mentions.
 - Below it: the branch, where the chat runs (this PC, in a worktree or the
   checkout itself), and two rings for plan usage and
-  context; hover them for the breakdown. What a Claude Code chat's context is
-  made of is checked when you open the context ring (Claude Code counts it,
-  which doesn't use your plan) and kept with the chat.
+  context; click them for the breakdown. The plan ring is the plan of the
+  account this chat runs as, named at the top of its panel; what an agent
+  reports of its limits counts for the account it was started as. What a
+  Claude Code chat's context is made of is counted when you open the
+  context ring (Claude Code counts it, which doesn't use your plan) and
+  kept with the chat. The panel always says what the ring says: while the
+  agent writes, what came since the last count shows as a part of its own
+  ("Since it was counted"), and it's counted again when the agent pauses
+  or the panel is opened after the reply.
 
 ## The side panel
 

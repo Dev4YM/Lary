@@ -5,6 +5,12 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.61 — 2026-12-10
+
+### Fixed
+
+- A model picked while the chat's agent works is the chat's from its next turn, and Lary says so: the reply being written keeps the model it started with, and a message sent meanwhile waits and starts a new turn on your pick instead of being answered by the old model (the same for effort, Fast, Ultracode and another harness; pick back what the agent started with and messages go into it again)
+- Two accounts that are really one Claude account are told apart from two real ones: when their limits reset at the very same second and are as full as each other, their plan panels and Plan & Usage say they're the same account saved under two names, and how to fix it (a setup token made while the browser was signed in to another account uses up that account's plan under the name it was saved with; the token can't be asked whose it is)
 ## 0.1.60 — 2026-12-10
 
 ### New

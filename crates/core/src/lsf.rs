@@ -1805,7 +1805,9 @@ pub fn active_tasks(messages: &[Message]) -> Vec<&ToolCall> {
     fn walk<'a>(msgs: &'a [Message], out: &mut Vec<&'a ToolCall>) {
         for m in msgs {
             for t in m.tool_calls() {
-                if (t.background || t.is_subagent()) && t.is_active() {
+                // (A message to a subagent is a step, not work: see
+                // `is_note` in the tasks list.)
+                if (t.background || t.is_subagent()) && t.is_active() && !(t.name == "SendMessage" && t.subagent.is_empty()) {
                     out.push(t);
                 }
                 walk(&t.subagent, out);

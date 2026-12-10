@@ -667,12 +667,20 @@ pub struct TaskRow {
     pub desc: Option<String>,
 }
 
+/// A message to a subagent (SendMessage): a step of the agent's, never
+/// work of its own. The subagent it runs again is the work, in its own
+/// row. (Chats recorded before Lary knew a subagent from an earlier run
+/// hold such calls marked as background work: they showed as terminals.)
+fn is_note(t: &ToolCall) -> bool {
+    t.name == "SendMessage" && t.subagent.is_empty()
+}
+
 /// Subagents and terminals running right now (recursive): the chips.
 fn live_rows(messages: &[Message]) -> Vec<TaskRow> {
     let mut out = Vec::new();
     // Commands the agent waits on show in the transcript; only background
     // ones are terminals.
-    collect(messages, &mut out, 0, &|t: &ToolCall| t.is_active() && (t.is_subagent() || t.background));
+    collect(messages, &mut out, 0, &|t: &ToolCall| t.is_active() && (t.is_subagent() || t.background) && !is_note(t));
     out
 }
 
@@ -684,7 +692,7 @@ pub fn has_live(messages: &[Message]) -> bool {
 /// Every background task and subagent of the session (recursive).
 fn all_rows(messages: &[Message]) -> Vec<TaskRow> {
     let mut out = Vec::new();
-    collect(messages, &mut out, 0, &|t: &ToolCall| t.background || t.is_subagent());
+    collect(messages, &mut out, 0, &|t: &ToolCall| (t.background || t.is_subagent()) && !is_note(t));
     out
 }
 
@@ -693,7 +701,7 @@ fn all_rows(messages: &[Message]) -> Vec<TaskRow> {
 /// then newest first.
 pub fn shell_rows(messages: &[Message], keep: Option<&str>) -> Vec<TaskRow> {
     let mut out = Vec::new();
-    collect(messages, &mut out, 0, &|t: &ToolCall| !t.is_subagent() && (t.background || (t.kind == ToolKind::Shell && t.is_active()) || Some(t.id.as_str()) == keep));
+    collect(messages, &mut out, 0, &|t: &ToolCall| !t.is_subagent() && !is_note(t) && (t.background || (t.kind == ToolKind::Shell && t.is_active()) || Some(t.id.as_str()) == keep));
     out.reverse();
     out.sort_by_key(|r| !r.active);
     out.truncate(40);

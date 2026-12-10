@@ -888,6 +888,11 @@ fn link_tasks(messages: &mut [Message], results: &[(String, Value)], notes: &[Ta
     let mut tasks: HashMap<String, String> = HashMap::new();
     for (id, m) in results {
         let Some(t) = find_tool_deep_mut(messages, id) else { continue };
+        // A message to a subagent names that subagent in its result: the
+        // work is the subagent's own call, the message a step.
+        if t.name == "SendMessage" {
+            continue;
+        }
         if let Some(d) = m["totalDurationMs"].as_u64() {
             t.duration_ms = Some(d);
         }

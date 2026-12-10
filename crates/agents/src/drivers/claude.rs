@@ -752,6 +752,9 @@ pub struct ClaudeStream {
     stop_calls: HashMap<String, String>,
     /// BashOutput / TaskOutput call id → task id it reads.
     output_calls: HashMap<String, String>,
+    /// SendMessage calls: a message to a subagent, which runs it again. The
+    /// work is the subagent's (its own row), never the call's.
+    msg_calls: HashSet<String>,
     /// Tool ids already seen inside subagents.
     side_tools: HashSet<String>,
     /// The model each subagent (by parent tool id) was last seen on.
@@ -921,6 +924,11 @@ impl ClaudeStream {
                     (Some(row), Some(by)) if row != by => {
                         sink.send(AgentEvent::ToolUpdate { id: row, status: Some(ToolStatus::Running), output: None, diffs: Vec::new(), is_error: false, title: None });
                     }
+                    // A message to a subagent this run knows no row of (it
+                    // started outside this chat's record): the message is a
+                    // step like any other, not work of its own, so it isn't
+                    // listed as a background command.
+                    (None, Some(by)) if self.msg_calls.contains(by) => {}
                     (None, Some(by)) => {
                         self.bg_by_task.insert(task.to_string(), by.to_string());
                         // Going on in the background (an MCP call that took
@@ -1195,8 +1203,12 @@ impl ClaudeStream {
             let dur = m.get("totalDurationMs").and_then(|d| d.as_u64());
             let agent_name = s(m, "agentType").map(|a| a.to_string());
             let is_async = m.get("isAsync").and_then(|a| a.as_bool()).unwrap_or(false) || s(m, "status") == Some("async_launched");
+            // A message to a subagent names that subagent in its result:
+            // the work stays the subagent's own call, the message a step.
+            let note = self.msg_calls.contains(&id);
+            let is_async = is_async && !note;
             // What later calls name the work by (a message to the subagent).
-            let task_id = s(m, "agentId").or_else(|| s(m, "backgroundTaskId")).map(String::from);
+            let task_id = s(m, "agentId").or_else(|| s(m, "backgroundTaskId")).map(String::from).filter(|_| !note);
             if dur.is_some() || agent_name.is_some() || is_async || task_id.is_some() {
                 sink.send(AgentEvent::ToolMeta { id: id.clone(), duration_ms: dur, background: is_async.then_some(true), agent_name, task_id });
             }
@@ -1205,8 +1217,12 @@ impl ClaudeStream {
                 if let Some(a) = s(m, "agentId") {
                     self.bg_by_task.insert(a.to_string(), id.clone());
                 }
+            } else if let Some(a) = s(m, "agentId").filter(|_| !note) {
+                // One that ran to its end in the open can be sent a message
+                // later too, and runs again in this row.
+                self.bg_by_task.entry(a.to_string()).or_insert_with(|| id.clone());
             }
-            if let Some(t) = s(m, "backgroundTaskId") {
+            if let Some(t) = s(m, "backgroundTaskId").filter(|_| !note) {
                 self.bg_by_task.insert(t.to_string(), id.clone());
             }
         }
@@ -1249,6 +1265,9 @@ impl ClaudeStream {
 
     /// Remember calls that start, read or stop background work.
     fn track_background(&mut self, id: &str, name: &str, input: &Value) {
+        if name == "SendMessage" {
+            self.msg_calls.insert(id.to_string());
+        }
         if input.get("run_in_background").and_then(|b| b.as_bool()).unwrap_or(false) || name == "Monitor" {
             self.bg_tools.insert(id.to_string());
             if let Some(c) = s(input, "command") {
@@ -1507,6 +1526,22 @@ impl ClaudeStream {
     /// The task list as earlier turns left it: each turn's Claude Code starts
     /// with none of it here, and a later turn may only update it.
     pub fn seed_tasks(&mut self, history: &[Message]) {
+        // Work started in earlier turns, by the id later calls name it by:
+        // a subagent sent a message in this run (SendMessage) runs again in
+        // its own row, the call that first started it. Without this the
+        // message's call looked like new background work, and showed among
+        // the terminals.
+        fn rows(msgs: &[Message], out: &mut HashMap<String, String>) {
+            for m in msgs {
+                for t in m.tool_calls() {
+                    if let Some(task) = t.task_id.as_deref().filter(|_| t.name != "SendMessage") {
+                        out.entry(task.to_string()).or_insert_with(|| t.id.clone());
+                    }
+                    rows(&t.subagent, out);
+                }
+            }
+        }
+        rows(history, &mut self.bg_by_task);
         for m in history {
             for p in &m.parts {
                 let Part::Tool(t) = p else { continue };
@@ -2574,6 +2609,66 @@ mod tests {
         let said = row.subagent.iter().map(|m| m.text()).collect::<Vec<_>>().join(" ");
         assert!(said.find("ALPHA").zip(said.find("BETA")).is_some_and(|(a, b)| a < b), "both runs' replies, in order: {said}");
         assert_eq!(row.task_label().as_deref(), Some("Echo test"));
+    }
+
+    /// A subagent that ran to its end in the open (not in the background)
+    /// is sent a message later: it runs again in its own row too.
+    #[test]
+    fn a_subagent_that_wasnt_in_the_background_runs_again_when_messaged() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"t_agent","name":"Agent","input":{"description":"Echo test","subagent_type":"general-purpose","prompt":"Reply ALPHA"}}]}}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_agent","content":[{"type":"text","text":"ALPHA"}]}]},"tool_use_result":{"status":"completed","agentId":"ab9","agentType":"general-purpose","totalDurationMs":1200}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"tool_use","id":"t_msg","name":"SendMessage","input":{"to":"ab9","message":"Reply BETA"}}]}}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"ab9","run_id":"run2","tool_use_id":"t_msg","description":"Echo test","is_backgrounded":true,"task_type":"local_agent"}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_msg","content":[{"type":"text","text":"Resuming agent ab9"}]}]},"tool_use_result":{"success":true,"agentId":"ab9","status":"async_launched"}}"#,
+        ];
+        let ev = collect(&mut ClaudeStream::default(), &lines);
+        assert_eq!(final_status(&ev, "t_agent"), Some(ToolStatus::Running), "its own row runs again");
+        assert_eq!(final_status(&ev, "t_msg"), Some(ToolStatus::Completed), "the message is a finished step");
+        assert!(!ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, background: Some(true), .. } if id == "t_msg")), "not background work");
+        assert!(!ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, task_id: Some(_), .. } if id == "t_msg")), "the work isn't named by the message's call");
+    }
+
+    /// The same in a later run of the agent (a new turn, or Lary started
+    /// again): the subagent's row is known from the chat's record, so the
+    /// message runs it again there. Unknown, the message's call was taken
+    /// for new background work and listed as a terminal named SendMessage.
+    #[test]
+    fn a_subagent_messaged_in_a_later_run_runs_again_in_its_own_row() {
+        let mut s = lary_core::Session::new(AgentKind::ClaudeCode, None);
+        s.push(lary_core::Message::user_text("first"));
+        let mut rec = crate::engine::TurnRecorder::begin(&mut s, AgentKind::ClaudeCode, None, None);
+        rec.apply(&mut s, &AgentEvent::ToolStart { tool: claude_tool("t_agent".into(), "Agent", json!({"description": "Echo test"})) });
+        rec.apply(&mut s, &AgentEvent::ToolMeta { id: "t_agent".into(), duration_ms: None, background: Some(true), agent_name: None, task_id: Some("ab9".into()) });
+        rec.apply(&mut s, &AgentEvent::ToolUpdate { id: "t_agent".into(), status: Some(ToolStatus::Completed), output: Some("ALPHA".into()), diffs: vec![], is_error: false, title: None });
+        rec.apply(&mut s, &AgentEvent::Done { ok: true, stop_reason: None });
+        s.push(lary_core::Message::user_text("again"));
+        let later = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","content":[{"type":"tool_use","id":"t_msg","name":"SendMessage","input":{"to":"ab9","message":"Reply BETA"}}]}}"#,
+            r#"{"type":"system","subtype":"task_started","task_id":"ab9","run_id":"run2","tool_use_id":"t_msg","description":"Echo test","is_backgrounded":true,"task_type":"local_agent"}"#,
+            r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t_msg","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Resuming agent ab9\"}"}]}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t_agent","message":{"id":"s2","content":[{"type":"text","text":"BETA"}]}}"#,
+        ];
+        // A run that knows the chat's record.
+        let mut p = ClaudeStream::default();
+        p.seed_tasks(&s.messages);
+        let ev = collect(&mut p, &later);
+        assert_eq!(final_status(&ev, "t_agent"), Some(ToolStatus::Running), "the subagent's own row runs again");
+        assert_eq!(final_status(&ev, "t_msg"), Some(ToolStatus::Completed), "the message is a finished step");
+        assert!(!ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, background: Some(true), .. } if id == "t_msg")), "the message isn't background work");
+        let mut rec = crate::engine::TurnRecorder::begin(&mut s, AgentKind::ClaudeCode, None, None);
+        for e in &ev {
+            rec.apply(&mut s, e);
+        }
+        let row = lary_core::lsf::find_task(&s.messages, "ab9").expect("its row");
+        assert_eq!((row.id.as_str(), row.is_active()), ("t_agent", true));
+        let msg = lary_core::lsf::find_tool_deep_mut(&mut s.messages, "t_msg").unwrap();
+        assert!(!msg.background && !msg.is_active() && msg.task_id.is_none(), "a plain step: {msg:?}");
+        // A run that doesn't (the subagent isn't in the record): still no
+        // background work made of the message.
+        let ev = collect(&mut ClaudeStream::default(), &later);
+        assert!(!ev.iter().any(|e| matches!(e, AgentEvent::ToolMeta { id, background: Some(true), .. } if id == "t_msg")));
+        assert_eq!(final_status(&ev, "t_msg"), Some(ToolStatus::Completed));
     }
 
     /// A subagent run again in a later turn is closed with that turn, even

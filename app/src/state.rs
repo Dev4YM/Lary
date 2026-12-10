@@ -82,6 +82,13 @@ pub fn set_opening_marker(id: Option<&str>) {
 /// token or key in the keychain, a finished sign-in): the rows read again.
 pub static ACCOUNTS_SEEN: GlobalSignal<u32> = Signal::global(|| 0);
 
+/// The account each running chat's agent was started as, by chat: the one
+/// its process runs on until it ends, whatever the chat is set to
+/// meanwhile (`None`: an agent that has no accounts). What the agent
+/// reports of its plan's limits is that account's, and nothing more is
+/// sent into a process whose chat has been moved to another account.
+pub static RUNNING_AS: GlobalSignal<HashMap<String, Option<String>>> = Signal::global(HashMap::new);
+
 pub fn recheck_accounts() {
     *ACCOUNTS_SEEN.write() += 1;
 }
@@ -1830,6 +1837,22 @@ impl App {
                 // The reply is done and only background work (commands,
                 // subagents) runs: the agent is free, so it takes the
                 // message now, whatever a busy agent would do with it.
+                // Set to another account since its agent started: the
+                // message isn't for that process (it would run as the old
+                // account). It waits in the queue and goes out as a new
+                // turn, as the chat's account: once the reply being written
+                // is done, or now if the agent only keeps background work.
+                if self.is_running(&id) && self.runs_as_another(&id) {
+                    let writing = self.replying(&id);
+                    let mut app = self;
+                    app.queue.write().entry(id.clone()).or_default().push(Queued { id: rand_id(), text, attachments });
+                    if writing {
+                        self.toast(format!("Queued: it goes out as “{}” once this reply is done", self.account_label(&id)));
+                    } else {
+                        self.end_for_next(&id);
+                    }
+                    return;
+                }
                 if self.is_running(&id) && !self.replying(&id) {
                     self.send_into_turn(&id, Queued { id: rand_id(), text, attachments });
                     return;
@@ -1891,8 +1914,17 @@ impl App {
     /// Build a turn's request and start the agent on it.
     fn begin_turn(mut self, id: String, agent: AgentKind, model: Option<String>, account: Option<String>, notice: Option<String>) {
         let cfg = self.config.read().clone();
+        // A chat runs as one account: the one it's set to or, with none
+        // picked yet, the default of this moment, which is its own from
+        // here on. Changing the default later (or what another chat runs
+        // as) doesn't move a chat that has run. (Lary Chat's account is in
+        // its model.)
+        let account = if agent == AgentKind::Chat { account } else { cfg.account_for(&agent, account.as_deref()).map(|a| a.id.clone()) };
+        if agent != AgentKind::Chat && self.peek_session(&id, |s| s.account_id != account).unwrap_or(false) {
+            self.mutate_session(&id, |s| s.account_id = account.clone());
+        }
         let request = self.peek_session(&id, |s| lary_agents::build_request(&cfg, s, &agent)).expect("loaded");
-        let mut recorder = self.mutate_session(&id, |s| TurnRecorder::begin(s, agent.clone(), model, account)).expect("loaded");
+        let mut recorder = self.mutate_session(&id, |s| TurnRecorder::begin(s, agent.clone(), model, account.clone())).expect("loaded");
         // A reply that ran another model than the one asked for says so.
         if let Ok(r) = &request {
             recorder.asking(r.model.clone());
@@ -1907,6 +1939,7 @@ impl App {
                 }
                 let handle = lary_agents::start_turn(req);
                 self.running.write().insert(id.clone(), handle.control.clone());
+                RUNNING_AS.write().insert(id.clone(), account);
                 self.persist(&id);
                 self.drive(id, handle, recorder);
             }
@@ -1942,6 +1975,7 @@ impl App {
             let mut at_rest = false;
             let Some(mut sig) = app.open.peek().get(&id).copied() else {
                 app.running.write().remove(&id);
+                RUNNING_AS.write().remove(&id);
                 crate::live::mark_idle(&id);
                 return;
             };
@@ -2063,9 +2097,11 @@ impl App {
                             }
                             AgentEvent::Log { line } => tracing::debug!("[{}] {line}", rec.agent.id()),
                             AgentEvent::RateLimit { window, used_pct, resets_at } => {
-                                // A chat with no account of its own runs on the default one.
-                                let account = s.account_id.clone().or_else(|| app.config.peek().default_account(&rec.agent).map(|a| a.id.clone()));
-                                crate::ui::usage::observe_limit(&rec.agent, account.as_deref(), window, *used_pct, *resets_at);
+                                // The limits of the account this agent was
+                                // started as: the chat may have been set
+                                // to another one since, and that one's
+                                // numbers aren't these.
+                                crate::ui::usage::observe_limit(&rec.agent, rec.account_id.as_deref(), window, *used_pct, *resets_at);
                             }
                             AgentEvent::Done { .. } => done = true,
                             _ => {}
@@ -2161,7 +2197,15 @@ impl App {
                     crate::ui::usage::turn_ended();
                 }
                 if resting && app.stopping.write().remove(&id) != Some(false) {
-                    if let Some(n) = app.take_queued(&id) {
+                    if app.runs_as_another(&id) {
+                        // Set to another account while this agent ran: the
+                        // next queued message is a new turn as that account,
+                        // which this process (and the background work it
+                        // keeps) ends for.
+                        if app.queue.peek().get(&id).is_some_and(|q| !q.is_empty()) {
+                            app.end_for_next(&id);
+                        }
+                    } else if let Some(n) = app.take_queued(&id) {
                         app.send_into_turn(&id, n);
                     }
                 }
@@ -2200,6 +2244,7 @@ impl App {
                 (t, st)
             });
             app.running.write().remove(&id);
+            RUNNING_AS.write().remove(&id);
             app.permissions.write().remove(&id);
             // What the turn used shows in the plan's limits soon.
             crate::ui::usage::turn_ended();
@@ -2255,6 +2300,29 @@ impl App {
             q.remove(id);
         }
         n
+    }
+
+    /// The chat was set to another account since its running agent started:
+    /// that process still runs as the old one.
+    pub fn runs_as_another(&self, id: &str) -> bool {
+        let Some(started) = RUNNING_AS.peek().get(id).cloned() else { return false };
+        let now = self.peek_session(id, |s| s.account_id.clone()).flatten();
+        now.is_some() && now != started
+    }
+
+    /// The name of the account a chat is set to.
+    fn account_label(&self, id: &str) -> String {
+        let cfg = self.config.peek();
+        self.peek_session(id, |s| cfg.account_for(&s.agent, s.account_id.as_deref()).map(|a| a.label.clone())).flatten().unwrap_or_default()
+    }
+
+    /// End the running agent so that the first queued message starts a new
+    /// turn (as the account the chat is set to now).
+    fn end_for_next(mut self, id: &str) {
+        if let Some(c) = self.running.read().get(id) {
+            self.stopping.write().insert(id.to_string(), true);
+            c.cancel();
+        }
     }
 
     /// A message for a turn whose reply is done while its background work
@@ -2320,6 +2388,17 @@ impl App {
         let agent = self.peek_session(id, |s| s.agent.clone()).unwrap_or(AgentKind::ClaudeCode);
         let steerable = lary_agents::can_steer(&agent, &self.config.read());
         let item = Queued { id: rand_id(), text, attachments };
+        // Never into a process that runs as another account than the chat's
+        // (see `send_with`): queued, for a new turn.
+        if self.runs_as_another(id) {
+            self.queue.write().entry(id.to_string()).or_default().push(item);
+            if how == BusySend::Interrupt {
+                self.end_for_next(id);
+            } else {
+                self.toast(format!("Queued: it goes out as “{}” once this reply is done", self.account_label(id)));
+            }
+            return;
+        }
         match how {
             BusySend::Steer | BusySend::Interrupt if steerable => {
                 if let Some(c) = self.running.read().get(id) {
@@ -2953,6 +3032,9 @@ impl App {
         }
         let cfg = self.config.read().clone();
         let label = cfg.account(&account).map(|a| a.label.clone()).unwrap_or_default();
+        // An agent running right now stays the account it started as (a
+        // process can't change its sign-in): the name of that one.
+        let still = RUNNING_AS.peek().get(id).cloned().flatten().filter(|a| *a != account).and_then(|a| cfg.account(&a).map(|x| x.label.clone()));
         let mut note = String::new();
         self.update_session(id, |s| {
             let current = s.account_id.clone().or_else(|| cfg.default_account(&s.agent).map(|a| a.id.clone()));
@@ -2967,7 +3049,10 @@ impl App {
             // Claude Code's own transcript goes along as it is: its next turn
             // brings it into that account's folder.
             if agent == AgentKind::ClaudeCode {
-                note = format!("Now runs as “{label}”");
+                note = match &still {
+                    Some(old) => format!("Runs as “{label}” from its next message. What's running now goes on as “{old}” until then"),
+                    None => format!("Now runs as “{label}”"),
+                };
                 s.push(Message::new(Role::System, vec![Part::Notice { text: note.clone() }]));
                 return;
             }
@@ -2983,6 +3068,9 @@ impl App {
                     s.native.retain(|l| l.agent != agent);
                     note = format!("Now runs as “{label}” (the conversation so far goes along with the next message)");
                 }
+            }
+            if let Some(old) = &still {
+                note = format!("{note}. What's running now goes on as “{old}” until its next message");
             }
             s.push(Message::new(Role::System, vec![Part::Notice { text: note.clone() }]));
         });

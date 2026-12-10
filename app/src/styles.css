@@ -2246,6 +2246,9 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .meter-pop .meter-head { display: flex; align-items: center; gap: var(--sp-4); min-height: 22px; }
 .meter-pop .meter-head .t { font-size: var(--ui-sm); font-weight: 600; color: var(--fg); }
 .meter-pop .meter-head .s { color: var(--fg-3); display: inline-flex; align-items: center; }
+/* Whose plan it is (the chat's account) and its kind, under the title. */
+.meter-pop .meter-sub { margin-top: calc(-1 * var(--sp-4)); font-size: var(--ui-xs); line-height: 17px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meter-pop .meter-sub .who { color: var(--fg-2); }
 .meter-pop .meter-head .grow { flex: 1; }
 .meter-pop .meter-head .icon-btn { margin-right: calc(-1 * var(--sp-3)); }
 .meter-pop .win { display: flex; flex-direction: column; gap: 5px; --mc: var(--fg-2); }

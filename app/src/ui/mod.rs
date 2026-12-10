@@ -1611,6 +1611,13 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
         Some("nav") => app.go(v["d"].as_i64().unwrap_or(0) as isize),
         // A benchmark holds the engine at a memory level (see `lean`).
         Some("lean") if crate::perf::on() => crate::lean::hold(v["low"].as_bool()),
+        // A test sets a chat to another of its agent's accounts, as picking
+        // it in the model card does.
+        Some("switch-account") if crate::perf::on() => {
+            if let (Some(id), Some(account)) = (v["id"].as_str(), v["account"].as_str()) {
+                app.switch_account(id, account.to_string());
+            }
+        }
         Some("browser-area") => {
             let area = (!v["none"].as_bool().unwrap_or(false)).then(|| crate::browser_host::Area {
                 x: v["x"].as_f64().unwrap_or(0.0),

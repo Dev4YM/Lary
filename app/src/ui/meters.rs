@@ -57,11 +57,27 @@ fn window_title(name: &str) -> String {
 /// colored by the fullest window; opens the plan's windows and this chat's
 /// tokens.
 #[component]
-pub fn PlanRing(agent: AgentKind, account_id: Option<String>, usage: Option<Usage>, cost: Option<f64>) -> Element {
+pub fn PlanRing(
+    agent: AgentKind,
+    account_id: Option<String>,
+    usage: Option<Usage>,
+    cost: Option<f64>,
+    /// The chat, when it's one that exists: an agent it has running may
+    /// have started as another account than it's set to now.
+    #[props(default)]
+    session_id: Option<String>,
+) -> Element {
     let app = use_app();
     use_hook(move || refresh_quotas(app, false));
     let mut open = use_signal(|| false);
     let target = account_id.clone().or_else(|| app.config.peek().default_account(&agent).map(|a| a.id.clone()));
+    // What runs right now started as another account (the chat was set to
+    // this one meanwhile): the name of that one, for the panel to say.
+    let still = session_id
+        .as_ref()
+        .and_then(|id| crate::state::RUNNING_AS.read().get(id).cloned().flatten())
+        .filter(|a| Some(a) != target.as_ref())
+        .and_then(|a| app.config.peek().account(&a).map(|x| x.label.clone()));
     let quota: Option<Quota> = QUOTAS.read().as_ref().and_then(|st| {
         st.list.iter().find(|q| q.agent == agent && q.account_id == target).or_else(|| st.list.iter().find(|q| q.agent == agent && q.account_id.is_none())).cloned()
     });
@@ -92,14 +108,14 @@ pub fn PlanRing(agent: AgentKind, account_id: Option<String>, usage: Option<Usag
                 span { class: "lb", "{label}" span { class: "w", "{words}" } }
             }
             Dropdown { open, up: true, right: true, class: "meter-pop".to_string(),
-                PlanPanel { agent, quota, usage, cost }
+                PlanPanel { agent, quota, usage, cost, still }
             }
         }
     }
 }
 
 #[component]
-fn PlanPanel(agent: AgentKind, quota: Option<Quota>, usage: Option<Usage>, cost: Option<f64>) -> Element {
+fn PlanPanel(agent: AgentKind, quota: Option<Quota>, usage: Option<Usage>, cost: Option<f64>, still: Option<String>) -> Element {
     let app = use_app();
     // Fresh numbers when it opens, and every two minutes while it's open.
     super::usage::use_panel_watch();
@@ -111,11 +127,28 @@ fn PlanPanel(agent: AgentKind, quota: Option<Quota>, usage: Option<Usage>, cost:
     rsx! {
         div { class: "meter-head",
             span { class: "t", "{name} plan" }
-            if let Some(p) = quota.as_ref().and_then(|q| q.plan.clone()) { span { class: "s", "{p}" } }
             div { class: "grow" }
             button { class: "icon-btn sm", title: "Check again", disabled: busy, onclick: move |_| refresh_quotas(app, true),
                 if busy { Orbit { size: 12 } } else { Icon { i: I::Refresh, size: 12 } }
             }
+        }
+        // Whose plan it is (the account this chat is set to), and its kind:
+        // a line of their own, so neither is cut short beside the title.
+        {
+            let who = quota.as_ref().map(|q| q.label.clone()).filter(|l| !l.is_empty());
+            let plan = quota.as_ref().and_then(|q| q.plan.clone());
+            rsx! {
+                if who.is_some() || plan.is_some() {
+                    div { class: "meter-sub", title: "The account this chat runs as",
+                        if let Some(w) = &who { span { class: "who", "{w}" } }
+                        if who.is_some() && plan.is_some() { span { " · " } }
+                        if let Some(p) = &plan { span { "{p}" } }
+                    }
+                }
+            }
+        }
+        if let Some(old) = still {
+            div { class: "note", "What's running now started as “{old}” and counts there. This chat's next message runs on this account." }
         }
         if windows.is_empty() || quota.as_ref().is_some_and(|q| q.note.is_some()) {
             div { class: "note", "{note}" }
@@ -220,8 +253,8 @@ fn kept(id: &str) -> Option<Asked> {
 }
 
 /// Ask Claude Code what chat `id`'s context is made of, unless already asked
-/// at this point of the chat.
-fn ask(app: App, id: String, key: usize) {
+/// with this much in use.
+fn ask(app: App, id: String, key: u64) {
     let current = BREAKDOWNS.peek().get(&id).cloned();
     if current.as_ref().is_some_and(|a| a.loading || (a.key == key && a.result.is_some())) {
         return;
@@ -300,6 +333,9 @@ pub fn ContextRing(session_id: String, agent: AgentKind, context: Option<(u64, O
         }
     }));
     let Some((used, window)) = context else { return rsx! {} };
+    // The window, where the agent's own count knows it and its replies
+    // don't say: one size for the ring and its panel.
+    let window = window.filter(|w| *w > 0).or_else(|| BREAKDOWNS.read().get(&session_id).and_then(|a| a.result.clone()).and_then(|r| r.ok()).map(|b| b.max).filter(|m| *m > 0));
     let pct = window.filter(|w| *w > 0).map(|w| used as f64 / w as f64 * 100.0);
     let label = match pct {
         Some(p) => format!("{p:.0}%"),
@@ -335,7 +371,11 @@ fn ContextPanel(session_id: String, agent: AgentKind, used: u64, window: Option<
     };
     let max = window.unwrap_or(0);
     let (b, note) = match asked.and_then(|a| a.result) {
-        Some(Ok(b)) if b.max > 0 => (b, None),
+        // (Always the ring's own numbers: see `fit`.)
+        Some(Ok(b)) if b.max > 0 => match fit(b, used, max) {
+            Some(b) => (b, behind.then(|| "What it's made of was counted earlier; it's counted again when the agent pauses.".to_string())),
+            None => (plain(used, max), None),
+        },
         Some(Ok(_)) => (plain(used, max), None),
         Some(Err(e)) => (plain(used, max), Some(format!("Claude Code couldn't break it down: {e}"))),
         None if claude => (plain(used, max), None),

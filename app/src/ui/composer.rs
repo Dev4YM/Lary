@@ -1689,6 +1689,7 @@ pub fn Composer(
                         account_id: sess.read().as_ref().and_then(|s| s.account.clone()),
                         usage: usage.clone(),
                         cost: sess.read().as_ref().and_then(|s| s.cost),
+                        session_id: session_id.clone(),
                     }
                     if let Some(id) = session_id.clone() {
                         super::meters::ContextRing {

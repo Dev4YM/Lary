@@ -305,13 +305,16 @@ fn token_now(q: &Quota, token: &str) -> Result<(), HttpError> {
     }
     let _ = child.wait();
     let code: u16 = out.rsplit_once('\n').map(|(_, c)| c).unwrap_or(&out).trim().parse().unwrap_or(0);
+    // An account at its limit answers "too many requests", and that answer
+    // carries the windows too: the very moment they matter most.
+    let windows = unified_windows(&out);
     match code {
         200..=299 => {}
         401 | 403 => return Err(HttpError::Auth),
         0 => return Err(HttpError::Other("offline".into())),
+        429 if !windows.is_empty() => {}
         c => return Err(HttpError::Other(format!("HTTP {c}"))),
     }
-    let windows = unified_windows(&out);
     if windows.is_empty() {
         return Err(HttpError::Other("no limits in the answer".into()));
     }

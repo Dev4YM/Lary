@@ -5,6 +5,17 @@ Every Lary release and what changed in it. Versions follow
 changes, the minor for new features, the patch for fixes. Previews carry a
 suffix such as `-beta.2`.
 
+## 0.1.60 — 2026-12-10
+
+### New
+
+- Browser tabs nobody has looked at or used for 15 minutes go to sleep: the page closes and gives its memory back (an ordinary site holds 10 to 150 MB), the tab stays in its row with a moon, and its page loads again, scrolled to where it was, when you open it or an agent uses it (the agent is told); the tab on screen and tabs that are loading, locked for an agent, with DevTools open, playing sound or with something typed in them stay awake; when Lary starts, only the tab you were on loads and the others wait asleep; Settings → Agents → Sleeping Tabs turns it off (Windows)
+
+### Fixed
+
+- A chat runs as its own account and keeps it: the one picked for it or, with none picked, the default at its first message, which is the chat's own from then on (another account made the default, or another chat set to another account, no longer moves it); set to another account while its agent works, it says that the reply being written goes on as the account it started with, and a message sent meanwhile waits and goes out as the new account once that reply is done, never into the agent still running as the old one (it was, so a chat showing one account went on using up another); the plan ring and its panel are the plan of the chat's own account, named in the panel, and what a running agent reports of its limits counts for the account it started as, not the one the chat was set to since; an account at its limit shows its real numbers when asked
+- The context ring and its panel always say the same: the panel's total is the ring's, what came since Claude Code last counted the context shows as a part of its own until it's counted again, and it's counted again whenever the panel is open and the agent pauses, and when it's opened after a reply (it was counted once per message, so a reply that grew the context without a new message left the panel on an old count that disagreed with the ring)
+- A subagent that Claude Code sends a message to (SendMessage) runs again in its own row and tab in every case: in a later turn or after Lary was restarted, and when the subagent hadn't run in the background; the message is a step of the agent's and no longer shows as a terminal named SendMessage (chats recorded that way show right too)
 ## 0.1.59 — 2026-12-09
 
 ### Faster

@@ -307,6 +307,16 @@ here"); a chat's browser pages show while it's in focus.
   in Your Browser, Add to Chat, Developer Tools and the Close actions; the
   middle button closes a tab. A new tab puts the cursor in the address
   bar, and a page loading never takes the keyboard from where you type.
+  A tab nobody has looked at or used for 15 minutes goes to sleep (on
+  Windows): its page closes, which gives its memory back (an ordinary
+  site holds 10 to 150 MB), and the tab stays in its row, quieter, with a
+  moon for its globe. Its page loads again, scrolled to where it was, when
+  you open the tab or an agent's tools use it (the agent is told it was
+  loaded again). A tab stays awake while it's the one on screen, loading,
+  locked for its agent, has its DevTools open, plays sound, or has
+  something typed into it. Tabs come back the same way when Lary starts:
+  the one you were on loads, the others wait asleep until wanted.
+  Settings → Agents → Sleeping Tabs turns it off.
 - **Terminal:** real terminals (your shell: PowerShell on Windows, `$SHELL`
   on macOS and Linux), plus read-only views of
   the agent's own background commands.
@@ -355,8 +365,8 @@ each agent's own configuration and tagged with the agents that use it.
   notifications, completion sound and the tray icon.
 - **Agents:** how agents run: the default agent, autonomy, starting new
   ones in a worktree, sending (Ctrl+Enter, and steer or queue while one
-  works), the browser for agents, continuing interrupted agents, folding a
-  finished turn's steps and showing reasoning.
+  works), the browser for agents, sleeping tabs, continuing interrupted
+  agents, folding a finished turn's steps and showing reasoning.
 - **Appearance:** themes, accent and per-token colors for light and dark,
   fonts (the interface is set in Inter, built into Lary), **Text Size** (Small to Larger: every kind of text and its spacing
   move together), zoom, density, **Button Corners** (Balanced is a

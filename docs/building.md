@@ -178,3 +178,8 @@ an unpacked runtime (the SDK's own folder works) to use that instead.
 Set `LARY_DEVTOOLS_PORT` (for example `9333`) to open the WebView's
 DevTools protocol on that port; any Chrome DevTools client can attach to
 inspect the DOM, run JavaScript or take screenshots.
+
+`LARY_TAB_SLEEP_SECS` (for example `20`) has browser tabs go to sleep
+after that many seconds without being shown or used, in place of 15
+minutes, to try it without the wait (`app/src/browser_host.rs`, "sleeping
+tabs").

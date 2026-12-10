@@ -1618,6 +1618,12 @@ fn handle_bridge(mut app: App, v: serde_json::Value) {
                 app.switch_account(id, account.to_string());
             }
         }
+        // …and to another model, as picking it in the model picker does.
+        Some("set-model") if crate::perf::on() => {
+            if let Some(id) = v["id"].as_str() {
+                app.set_session_model(id, v["model"].as_str().map(String::from));
+            }
+        }
         Some("browser-area") => {
             let area = (!v["none"].as_bool().unwrap_or(false)).then(|| crate::browser_host::Area {
                 x: v["x"].as_f64().unwrap_or(0.0),

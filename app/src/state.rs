@@ -82,12 +82,56 @@ pub fn set_opening_marker(id: Option<&str>) {
 /// token or key in the keychain, a finished sign-in): the rows read again.
 pub static ACCOUNTS_SEEN: GlobalSignal<u32> = Signal::global(|| 0);
 
-/// The account each running chat's agent was started as, by chat: the one
-/// its process runs on until it ends, whatever the chat is set to
-/// meanwhile (`None`: an agent that has no accounts). What the agent
-/// reports of its plan's limits is that account's, and nothing more is
-/// sent into a process whose chat has been moved to another account.
-pub static RUNNING_AS: GlobalSignal<HashMap<String, Option<String>>> = Signal::global(HashMap::new);
+/// What each running chat's agent was started with, by chat: what its
+/// process runs as until it ends, whatever the chat is set to meanwhile.
+/// What the agent reports of its plan's limits is that account's, and
+/// nothing more is sent into a process whose chat has since been set to
+/// another account, model or harness.
+pub static RUNNING_AS: GlobalSignal<HashMap<String, Setup>> = Signal::global(HashMap::new);
+
+/// What a chat runs with, as the user set it: a process keeps the ones it
+/// was started with for as long as it lives (it can't change its sign-in,
+/// and a message sent into it is answered by the model it has).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    pub agent: AgentKind,
+    /// `None`: an agent that has no accounts.
+    pub account: Option<String>,
+    /// As picked (`None`: the harness's default): only the user changes
+    /// these, so a difference is a choice made since.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fast: bool,
+    pub ultracode: bool,
+}
+
+impl Setup {
+    pub fn of(s: &Session) -> Setup {
+        Setup { agent: s.agent.clone(), account: s.account_id.clone(), model: s.model.clone(), effort: s.effort.clone().filter(|e| e != "ultracode"), fast: s.fast, ultracode: s.ultracode || s.effort.as_deref() == Some("ultracode") }
+    }
+
+    /// What of `now` (the chat as it's set) isn't what this was started
+    /// with: the account first (it matters most), then the model.
+    pub fn moved(&self, now: &Setup) -> Option<Moved> {
+        if now.agent != self.agent {
+            Some(Moved::Model)
+        } else if now.account.is_some() && now.account != self.account {
+            Some(Moved::Account)
+        } else if (&now.model, &now.effort, now.fast, now.ultracode) != (&self.model, &self.effort, self.fast, self.ultracode) {
+            Some(Moved::Model)
+        } else {
+            None
+        }
+    }
+}
+
+/// How a chat's setting differs from what its running agent started with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Moved {
+    Account,
+    /// The model, its effort or speed, Ultracode, or the harness itself.
+    Model,
+}
 
 pub fn recheck_accounts() {
     *ACCOUNTS_SEEN.write() += 1;
@@ -1837,17 +1881,18 @@ impl App {
                 // The reply is done and only background work (commands,
                 // subagents) runs: the agent is free, so it takes the
                 // message now, whatever a busy agent would do with it.
-                // Set to another account since its agent started: the
-                // message isn't for that process (it would run as the old
-                // account). It waits in the queue and goes out as a new
-                // turn, as the chat's account: once the reply being written
-                // is done, or now if the agent only keeps background work.
-                if self.is_running(&id) && self.runs_as_another(&id) {
+                // Set to another account or model since its agent started:
+                // the message isn't for that process (it would run as the
+                // old account, on the old model). It waits in the queue and
+                // goes out as a new turn, as the chat is set now: once the
+                // reply being written is done, or now if the agent only
+                // keeps background work.
+                if let Some(moved) = self.moved(&id).filter(|_| self.is_running(&id)) {
                     let writing = self.replying(&id);
                     let mut app = self;
                     app.queue.write().entry(id.clone()).or_default().push(Queued { id: rand_id(), text, attachments });
                     if writing {
-                        self.toast(format!("Queued: it goes out as “{}” once this reply is done", self.account_label(&id)));
+                        self.toast(self.queued_words(&id, moved));
                     } else {
                         self.end_for_next(&id);
                     }
@@ -1939,7 +1984,9 @@ impl App {
                 }
                 let handle = lary_agents::start_turn(req);
                 self.running.write().insert(id.clone(), handle.control.clone());
-                RUNNING_AS.write().insert(id.clone(), account);
+                if let Some(setup) = self.peek_session(&id, Setup::of) {
+                    RUNNING_AS.write().insert(id.clone(), setup);
+                }
                 self.persist(&id);
                 self.drive(id, handle, recorder);
             }
@@ -2197,11 +2244,11 @@ impl App {
                     crate::ui::usage::turn_ended();
                 }
                 if resting && app.stopping.write().remove(&id) != Some(false) {
-                    if app.runs_as_another(&id) {
-                        // Set to another account while this agent ran: the
-                        // next queued message is a new turn as that account,
-                        // which this process (and the background work it
-                        // keeps) ends for.
+                    if app.moved(&id).is_some() {
+                        // Set to another account or model while this agent
+                        // ran: the next queued message is a new turn as the
+                        // chat is set now, which this process (and the
+                        // background work it keeps) ends for.
                         if app.queue.peek().get(&id).is_some_and(|q| !q.is_empty()) {
                             app.end_for_next(&id);
                         }
@@ -2302,12 +2349,31 @@ impl App {
         n
     }
 
-    /// The chat was set to another account since its running agent started:
-    /// that process still runs as the old one.
-    pub fn runs_as_another(&self, id: &str) -> bool {
-        let Some(started) = RUNNING_AS.peek().get(id).cloned() else { return false };
-        let now = self.peek_session(id, |s| s.account_id.clone()).flatten();
-        now.is_some() && now != started
+    /// The chat was set to another account or model since its running
+    /// agent started: that process still runs as it started (which of the
+    /// two; `None`: as the chat is set, or nothing is running).
+    pub fn moved(&self, id: &str) -> Option<Moved> {
+        let started = RUNNING_AS.peek().get(id).cloned()?;
+        let now = self.peek_session(id, Setup::of)?;
+        started.moved(&now)
+    }
+
+    /// What a message queued for that reason is told.
+    fn queued_words(&self, id: &str, moved: Moved) -> String {
+        match moved {
+            Moved::Account => format!("Queued: it goes out as “{}” once this reply is done", self.account_label(id)),
+            Moved::Model => "Queued: it goes out with the model you picked once this reply is done".to_string(),
+        }
+    }
+
+    /// A choice in the model card (model, effort, speed, Ultracode, the
+    /// harness) made while the chat's agent runs: said once, when the chat
+    /// first differs from what that agent started with (`was`: how it
+    /// differed before the change).
+    fn changed_while_running(self, id: &str, was: Option<Moved>) {
+        if was.is_none() && self.moved(id) == Some(Moved::Model) {
+            self.toast("What's running now goes on with the model it started with. Your pick takes over with the next message");
+        }
     }
 
     /// The name of the account a chat is set to.
@@ -2388,14 +2454,14 @@ impl App {
         let agent = self.peek_session(id, |s| s.agent.clone()).unwrap_or(AgentKind::ClaudeCode);
         let steerable = lary_agents::can_steer(&agent, &self.config.read());
         let item = Queued { id: rand_id(), text, attachments };
-        // Never into a process that runs as another account than the chat's
-        // (see `send_with`): queued, for a new turn.
-        if self.runs_as_another(id) {
+        // Never into a process that runs as another account or model than
+        // the chat's (see `send_with`): queued, for a new turn.
+        if let Some(moved) = self.moved(id) {
             self.queue.write().entry(id.to_string()).or_default().push(item);
             if how == BusySend::Interrupt {
                 self.end_for_next(id);
             } else {
-                self.toast(format!("Queued: it goes out as “{}” once this reply is done", self.account_label(id)));
+                self.toast(self.queued_words(id, moved));
             }
             return;
         }
@@ -2916,6 +2982,7 @@ impl App {
         let cfg = self.config.read().clone();
         let mut note = String::new();
         let target2 = target.clone();
+        let running = RUNNING_AS.peek().contains_key(id);
         self.update_session(id, |s| {
             if s.agent == target2 {
                 return;
@@ -2944,6 +3011,10 @@ impl App {
             s.mode = None;
             s.permission = None;
             s.account_id = None;
+            // (An agent of the old harness still at work stays that one.)
+            if running {
+                note = format!("{note}. What's running now goes on in {from} until its next message");
+            }
             s.push(Message::new(Role::System, vec![Part::Notice { text: note.clone() }]));
         });
         if !note.is_empty() {
@@ -2951,20 +3022,31 @@ impl App {
         }
     }
 
+    // The model card's choices are the chat's from its next turn. An agent
+    // already running keeps what it started with (see `Setup`): the chat
+    // says so once, and what's sent meanwhile waits for a new turn.
+
     pub fn set_session_model(self, id: &str, model: Option<String>) {
+        let was = self.moved(id);
         self.update_session(id, |s| s.model = model);
+        self.changed_while_running(id, was);
     }
 
     pub fn set_session_effort(self, id: &str, effort: Option<String>) {
+        let was = self.moved(id);
         self.update_session(id, |s| s.effort = effort);
+        self.changed_while_running(id, was);
     }
 
     /// Claude Code's fast mode for this chat (from its next turn).
     pub fn set_session_fast(self, id: &str, fast: bool) {
+        let was = self.moved(id);
         self.update_session(id, |s| s.fast = fast);
+        self.changed_while_running(id, was);
     }
 
     pub fn set_session_ultracode(self, id: &str, on: bool) {
+        let was = self.moved(id);
         self.update_session(id, |s| {
             s.ultracode = on;
             // From before it was an option: the effort it stood in for.
@@ -2972,6 +3054,7 @@ impl App {
                 s.effort = None;
             }
         });
+        self.changed_while_running(id, was);
     }
 
     /// A chat's name, icon and colour, and whether it's pinned or archived
@@ -3034,7 +3117,7 @@ impl App {
         let label = cfg.account(&account).map(|a| a.label.clone()).unwrap_or_default();
         // An agent running right now stays the account it started as (a
         // process can't change its sign-in): the name of that one.
-        let still = RUNNING_AS.peek().get(id).cloned().flatten().filter(|a| *a != account).and_then(|a| cfg.account(&a).map(|x| x.label.clone()));
+        let still = RUNNING_AS.peek().get(id).and_then(|s| s.account.clone()).filter(|a| *a != account).and_then(|a| cfg.account(&a).map(|x| x.label.clone()));
         let mut note = String::new();
         self.update_session(id, |s| {
             let current = s.account_id.clone().or_else(|| cfg.default_account(&s.agent).map(|a| a.id.clone()));
@@ -4036,6 +4119,43 @@ mod tests {
 
     /// A small chat is saved every 3 seconds; a big one a second apart for
     /// each MB of its file, or 30 times as long as a save takes.
+    #[test]
+    fn a_running_agent_keeps_what_it_started_with() {
+        use super::{Moved, Setup};
+        let mut chat = Session::new(AgentKind::ClaudeCode, None);
+        chat.account_id = Some("a".into());
+        chat.model = Some("opus".into());
+        let started = Setup::of(&chat);
+        assert_eq!(started.moved(&Setup::of(&chat)), None, "as it started");
+        // The model card's choices.
+        chat.model = Some("sonnet".into());
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Model));
+        chat.model = Some("opus".into());
+        assert_eq!(started.moved(&Setup::of(&chat)), None, "picked back: nothing to do");
+        chat.effort = Some("high".into());
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Model));
+        chat.effort = None;
+        chat.fast = true;
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Model));
+        chat.fast = false;
+        chat.ultracode = true;
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Model));
+        chat.ultracode = false;
+        // The account comes first: it's whose plan is used.
+        chat.account_id = Some("b".into());
+        chat.model = Some("sonnet".into());
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Account));
+        // Another harness altogether.
+        chat.agent = AgentKind::Codex;
+        assert_eq!(started.moved(&Setup::of(&chat)), Some(Moved::Model));
+        // Ultracode as the effort it once was is the same switch.
+        let mut old = Session::new(AgentKind::ClaudeCode, None);
+        old.effort = Some("ultracode".into());
+        let mut new = Session::new(AgentKind::ClaudeCode, None);
+        new.ultracode = true;
+        assert_eq!(Setup::of(&old).moved(&Setup::of(&new)), None);
+    }
+
     #[test]
     fn big_chats_are_saved_less_often() {
         const MB: u64 = 1024 * 1024;

@@ -75,7 +75,7 @@ pub fn PlanRing(
     // this one meanwhile): the name of that one, for the panel to say.
     let still = session_id
         .as_ref()
-        .and_then(|id| crate::state::RUNNING_AS.read().get(id).cloned().flatten())
+        .and_then(|id| crate::state::RUNNING_AS.read().get(id).and_then(|s| s.account.clone()))
         .filter(|a| Some(a) != target.as_ref())
         .and_then(|a| app.config.peek().account(&a).map(|x| x.label.clone()));
     let quota: Option<Quota> = QUOTAS.read().as_ref().and_then(|st| {

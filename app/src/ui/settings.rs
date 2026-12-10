@@ -229,6 +229,11 @@ fn AgentSettings() -> Element {
                     span { class: "faint", "Not available" }
                 }
             }
+            if lary_agents::browser::SUPPORTED {
+                Row { title: "Sleeping Tabs".to_string(), desc: Some("A browser tab nobody has looked at or used for 15 minutes goes to sleep: its page closes to free its memory, and loads again where it was when you or an agent come back to it. Tabs playing sound, with something typed in them, locked for an agent or with DevTools open stay awake.".to_string()),
+                    Toggle { on: s.sleep_tabs, onchange: move |v| app.update_config(|c| c.settings.sleep_tabs = v) }
+                }
+            }
             Row { title: "Continue Interrupted Agents".to_string(), desc: Some("Offer to resume agents that were running when Lary closed.".to_string()),
                 Toggle { on: s.continue_interrupted, onchange: move |v| app.update_config(|c| c.settings.continue_interrupted = v) }
             }

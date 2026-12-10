@@ -912,9 +912,11 @@ fn BrowserTab() -> Element {
                     {
                         let on = Some(t.id) == st.active;
                         let label = tab_label(&t);
-                        let class = if on { "browser-tab on" } else { "browser-tab" };
+                        let class = if on { "browser-tab on" } else if t.asleep { "browser-tab asleep" } else { "browser-tab" };
+                        // (Asleep: its page was closed to free its memory.)
+                        let tip = if t.asleep { format!("{}\nAsleep to save memory: it loads again when you open it", t.url) } else { t.url.clone() };
                         rsx! {
-                            div { key: "{t.id}", class: "{class}", title: "{t.url}", "data-sort-key": "{t.id}",
+                            div { key: "{t.id}", class: "{class}", title: "{tip}", "data-sort-key": "{t.id}",
                                 "data-drag-session": if host::is_blank(&t.url) { String::new() } else { format!("page:{}", t.id) },
                                 "data-drag-title": "{label}",
                                 "data-ctx": "tab",
@@ -931,7 +933,7 @@ fn BrowserTab() -> Element {
                                     let c = e.client_coordinates();
                                     tab_menu.set(Some((t.id, c.x, c.y)));
                                 },
-                                if t.loading { super::loaders::Orbit { size: 12 } } else { Icon { i: I::Globe, size: 12 } }
+                                if t.loading { super::loaders::Orbit { size: 12 } } else if t.asleep { Icon { i: I::Moon, size: 12 } } else { Icon { i: I::Globe, size: 12 } }
                                 span { class: "t", "{label}" }
                                 button { class: "x", title: "Close tab",
                                     onclick: move |e| { e.stop_propagation(); host::close_tab(t.id); },

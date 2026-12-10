@@ -38,6 +38,10 @@ pub struct Tab {
     /// runs, the user's mouse and keys don't reach the page, which they
     /// watch; pointing at it offers to unlock it. Unlocked, both use it.
     pub locked: bool,
+    /// Asleep: not shown or used for a while, its page was closed to give
+    /// its memory back. The tab keeps its address and title, and its page
+    /// loads again when it's shown or an agent uses it (see `sleep_idle`).
+    pub asleep: bool,
 }
 
 /// What the Browser tab shows.
@@ -240,17 +244,25 @@ pub fn restore(owner: &str) {
         return;
     }
     let Some(k) = crate::keep::value::<Kept>(owner, "browser") else { return };
+    // The one that was shown loads; the others come back asleep, each
+    // loading when it's shown or used: a browser left with twenty tabs
+    // doesn't load twenty pages to show one.
+    let shown = k.active.filter(|a| *a < k.pages.len()).unwrap_or(k.pages.len().saturating_sub(1));
     let mut ids = Vec::new();
     for (i, (url, title)) in k.pages.into_iter().enumerate() {
-        if let Some(id) = open_tab(Some(owner), &url, k.ids.get(i).copied(), true) {
+        let want = k.ids.get(i).copied();
+        let made = if i != shown && sleeping_on() && !is_blank(&url) { open_asleep(owner, &url, want) } else { open_tab(Some(owner), &url, want, true) };
+        if let Some(id) = made {
             if let Some(t) = STATE.write().tabs.iter_mut().find(|t| t.id == id) {
                 t.title = title;
             }
-            ids.push(id);
+            ids.push(Some(id));
+        } else {
+            ids.push(None);
         }
     }
-    if let Some(id) = k.active.and_then(|i| ids.get(i)) {
-        activate(*id);
+    if let Some(id) = ids.get(shown).copied().flatten() {
+        activate(id);
     }
 }
 
@@ -351,6 +363,10 @@ pub(crate) enum Ev {
     ToolsDock { dock: Dock },
     Failed { id: u64, error: String },
     Nav { id: u64, back: bool, forward: bool },
+    /// A tab that may sleep answered whether it's quiet (nothing playing,
+    /// nothing typed into it; `None`: it didn't answer), and where its
+    /// page is scrolled to.
+    Quiet { id: u64, quiet: Option<bool>, at: Option<(f64, f64)> },
     /// A message from the page's annotate script.
     Annotate { id: u64, body: String },
     /// The picture to cover with is ready (or couldn't be taken): step aside.
@@ -391,6 +407,13 @@ thread_local! {
 /// Called once by the root component.
 pub fn set_app(app: crate::state::App) {
     APP.with(|a| a.set(Some(app)));
+    // Tabs nobody looks at or uses go to sleep (see `sleep_idle`).
+    spawn_forever(async move {
+        loop {
+            tokio::time::sleep(sleep_after().min(std::time::Duration::from_secs(30)) / 2).await;
+            sleep_idle();
+        }
+    });
     #[cfg(windows)]
     {
         use dioxus::desktop::tao::platform::windows::WindowExtWindows;
@@ -530,6 +553,15 @@ pub(crate) fn events() -> tokio::sync::mpsc::UnboundedSender<Ev> {
                             if moved && shown {
                                 with_host(|h| place(h));
                             }
+                            // Woken from sleep: back to where it was on the page.
+                            if !started {
+                                if let Some((x, y)) = PLACE.with(|p| p.borrow_mut().remove(&id)) {
+                                    #[cfg(windows)]
+                                    to_chrome(crate::browser_cef::Cmd::Script { id, js: format!("scrollTo({x}, {y})") });
+                                    #[cfg(not(windows))]
+                                    let _ = (x, y);
+                                }
+                            }
                             // Where back and forward lead, once it has loaded
                             // (Chrome's worker says so itself).
                             if !started && !chrome() {
@@ -542,6 +574,17 @@ pub(crate) fn events() -> tokio::sync::mpsc::UnboundedSender<Ev> {
                             }
                         }
                         Ev::Annotate { id, body } => annotated(id, &body),
+                        Ev::Quiet { id, quiet, at } => {
+                            ASKING.with(|a| a.borrow_mut().remove(&id));
+                            match quiet {
+                                Some(true) => sleep_tab(id, at),
+                                // Sound is playing or something is typed
+                                // into it: that's use.
+                                Some(false) => touch(id),
+                                // No answer (the page is busy): asked again.
+                                None => {}
+                            }
+                        }
                         Ev::Nav { id, back, forward } => {
                             let mut st = STATE.write();
                             if let Some(t) = st.tabs.iter_mut().find(|t| t.id == id) {
@@ -660,6 +703,7 @@ pub(crate) fn events() -> tokio::sync::mpsc::UnboundedSender<Ev> {
                                 h.active = active;
                                 place(h);
                             });
+                            wake_shown();
                         }
                     }
                 }
@@ -745,6 +789,7 @@ fn open_tab(owner: Option<&str>, url: &str, want: Option<u64>, show: bool) -> Op
         }
         id
     })?;
+    touch(id);
     {
         let mut st = STATE.write();
         st.tabs.push(Tab { id, owner: owner.clone(), url: url.clone(), loading: true, ..Default::default() });
@@ -773,6 +818,7 @@ fn open_tab(owner: Option<&str>, url: &str, want: Option<u64>, show: bool) -> Op
 fn adopt_tab(owner: Option<&str>, url: &str, id: u64, background: bool) {
     let owner = owner.map(String::from).unwrap_or_else(|| STATE.peek().owner.clone());
     let shown = owner == STATE.peek().owner && !background;
+    touch(id);
     {
         let mut st = STATE.write();
         st.tabs.push(Tab { id, owner: owner.clone(), url: url.to_string(), loading: true, ..Default::default() });
@@ -881,6 +927,7 @@ fn build_pending() {
 pub fn activate(id: u64) {
     let mut st = STATE.write();
     let Some(owner) = st.tabs.iter().find(|t| t.id == id).map(|t| t.owner.clone()) else { return };
+    touch(id);
     if owner != st.owner {
         st.last.insert(owner, id);
         return;
@@ -891,6 +938,7 @@ pub fn activate(id: u64) {
         h.active = Some(id);
         place(h);
     });
+    wake_shown();
 }
 
 /// Show chat `owner`'s browser: its tabs, and the one it last showed.
@@ -911,6 +959,7 @@ pub fn set_owner(owner: &str) {
         h.active = active;
         place(h);
     });
+    wake_shown();
 }
 
 pub fn close_tab(id: u64) {
@@ -954,6 +1003,9 @@ pub fn lock(id: u64, owner: &str) -> Result<(), String> {
     let mut st = STATE.write();
     let t = st.tabs.iter_mut().find(|t| t.id == id && t.owner == owner).ok_or_else(|| format!("Tab {id} isn't open in this chat's browser."))?;
     t.locked = true;
+    drop(st);
+    // (One that was asleep is wanted again.)
+    wake(id);
     Ok(())
 }
 
@@ -1037,6 +1089,197 @@ pub fn close_tab_as(id: u64, why: &str) {
         h.active = active;
         place(h);
     });
+    USED.with(|u| u.borrow_mut().remove(&id));
+    PLACE.with(|p| p.borrow_mut().remove(&id));
+    // (The tab shown in its place may be one that sleeps.)
+    wake_shown();
+}
+
+// ----------------------------------------------------------- sleeping tabs
+//
+// A page that's open costs memory whether anyone looks at it or not: 10 to
+// 150 MB each for ordinary sites, more for heavy ones. A tab that hasn't
+// been shown or used for a while goes to sleep: its page is closed (the
+// engine gives its memory back), the tab stays in its row with its address
+// and title, and the page loads again, scrolled to where it was, when the
+// tab is shown or an agent's tools use it. Tabs come back from the last
+// launch the same way: asleep, but the one that was shown.
+//
+// A tab stays awake while it's on screen, loading, locked for its agent, has
+// its DevTools open, plays sound or has something typed into it.
+
+/// How long a tab goes without being shown or used before it may sleep
+/// (`LARY_TAB_SLEEP_SECS` sets another time, for tests).
+fn sleep_after() -> std::time::Duration {
+    static AFTER: OnceLock<std::time::Duration> = OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let secs = std::env::var("LARY_TAB_SLEEP_SECS").ok().and_then(|s| s.parse::<u64>().ok()).filter(|s| *s > 0);
+        std::time::Duration::from_secs(secs.unwrap_or(15 * 60))
+    })
+}
+
+thread_local! {
+    /// When each tab was last shown or used, by the user or an agent.
+    static USED: RefCell<HashMap<u64, std::time::Instant>> = RefCell::new(HashMap::new());
+    /// Tabs asked whether they're quiet, the answer not here yet.
+    static ASKING: RefCell<std::collections::HashSet<u64>> = RefCell::new(Default::default());
+    /// Where a sleeping tab's page was scrolled to, for when it wakes.
+    static PLACE: RefCell<HashMap<u64, (f64, f64)>> = RefCell::new(HashMap::new());
+}
+
+/// Tab `id` is in use now.
+fn touch(id: u64) {
+    USED.with(|u| u.borrow_mut().insert(id, std::time::Instant::now()));
+}
+
+/// How long since tab `id` was shown or used.
+fn idle_for(id: u64) -> std::time::Duration {
+    USED.with(|u| u.borrow_mut().entry(id).or_insert_with(std::time::Instant::now).elapsed())
+}
+
+/// Sleeping is on (Settings), with an engine whose pages Lary can close
+/// and make again under the same tab.
+fn sleeping_on() -> bool {
+    chrome() && APP.with(|a| a.get()).is_some_and(|app| app.config.peek().settings.sleep_tabs)
+}
+
+/// The tab on screen, if the Browser tab shows.
+fn shown_tab() -> Option<u64> {
+    with_host(|h| h.active.filter(|_| h.area.is_some())).flatten()
+}
+
+/// Whether a tab is one that may sleep: awake, at a page that has loaded,
+/// with nobody working in it.
+fn can_sleep(t: &Tab) -> bool {
+    !t.asleep && !t.loading && !t.locked && !t.devtools && t.error.is_none() && !is_blank(&t.url) && !t.url.starts_with("devtools://")
+}
+
+/// What a page is asked before it sleeps: whether nothing in it would be
+/// missed (no sound playing, nothing typed into it), and where it's
+/// scrolled to.
+const QUIET_JS: &str = r#"(() => {
+  try {
+    const sound = [...document.querySelectorAll('video, audio')].some((m) => !m.paused && !m.ended && !m.muted && m.volume > 0)
+      || (navigator.mediaSession && navigator.mediaSession.playbackState === 'playing')
+      || !!document.pictureInPictureElement || !!document.fullscreenElement;
+    const plain = ['hidden', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color'];
+    const typed = [...document.querySelectorAll('input, textarea')].some((e) => !plain.includes(e.type) && e.value !== e.defaultValue && e.value !== '')
+      || [...document.querySelectorAll('input[type=file]')].some((e) => e.files && e.files.length > 0)
+      || (document.activeElement && document.activeElement.isContentEditable && document.activeElement.textContent.trim() !== '');
+    return { quiet: !(sound || typed), x: window.scrollX || 0, y: window.scrollY || 0 };
+  } catch (e) {
+    return { quiet: true, x: 0, y: 0 };
+  }
+})()"#;
+
+/// Look the tabs over, every so often: the one on screen is in use; one
+/// not shown or used for `sleep_after` is asked whether it's quiet (its
+/// answer comes as `Ev::Quiet`), and sleeps if it is.
+fn sleep_idle() {
+    if STATE.peek().tabs.is_empty() || !sleeping_on() {
+        return;
+    }
+    let shown = shown_tab();
+    if let Some(id) = shown {
+        touch(id);
+    }
+    let after = sleep_after();
+    let idle: Vec<u64> = STATE.peek().tabs.iter().filter(|t| can_sleep(t) && Some(t.id) != shown && idle_for(t.id) >= after).map(|t| t.id).collect();
+    for id in idle {
+        if !ASKING.with(|a| a.borrow_mut().insert(id)) {
+            continue;
+        }
+        let tx = events();
+        // (Off the UI: the answer takes a moment.)
+        std::thread::spawn(move || {
+            let v = eval(id, QUIET_JS);
+            let quiet = v.as_ref().and_then(|v| v["quiet"].as_bool());
+            let at = v.as_ref().and_then(|v| Some((v["x"].as_f64()?, v["y"].as_f64()?)));
+            let _ = tx.send(Ev::Quiet { id, quiet, at });
+        });
+    }
+}
+
+/// Put tab `id` to sleep, if it still may: its page closes, the tab stays.
+fn sleep_tab(id: u64, at: Option<(f64, f64)>) {
+    if !sleeping_on() || shown_tab() == Some(id) || idle_for(id) < sleep_after() {
+        return;
+    }
+    if !STATE.peek().tabs.iter().any(|t| t.id == id && can_sleep(t)) {
+        return;
+    }
+    if let Some(t) = STATE.write().tabs.iter_mut().find(|t| t.id == id) {
+        t.asleep = true;
+        t.can_back = false;
+        t.can_forward = false;
+    }
+    PLACE.with(|p| match at.filter(|a| *a != (0.0, 0.0)) {
+        Some(a) => p.borrow_mut().insert(id, a),
+        None => p.borrow_mut().remove(&id),
+    });
+    #[cfg(windows)]
+    to_chrome(crate::browser_cef::Cmd::Close { id });
+    tracing::info!(tab = id, "browser: a tab not shown or used for a while went to sleep");
+}
+
+/// Tab `id` is wanted: it's in use now, and if it was asleep its page
+/// loads again. Whether it was asleep.
+pub fn wake(id: u64) -> bool {
+    touch(id);
+    if !STATE.peek().tabs.iter().any(|t| t.id == id && t.asleep) {
+        return false;
+    }
+    let url = {
+        let mut st = STATE.write();
+        let Some(t) = st.tabs.iter_mut().find(|t| t.id == id) else { return false };
+        t.asleep = false;
+        t.loading = true;
+        t.url.clone()
+    };
+    #[cfg(windows)]
+    to_chrome(crate::browser_cef::Cmd::NewTab { id, url });
+    #[cfg(not(windows))]
+    let _ = url;
+    with_host(|h| place(h));
+    true
+}
+
+/// The tab on screen wakes if it sleeps (it was chosen, its chat or the
+/// Browser tab was opened, the tab before it closed).
+fn wake_shown() {
+    if STATE.peek().tabs.iter().any(|t| t.asleep) {
+        if let Some(id) = shown_tab() {
+            wake(id);
+        }
+    }
+}
+
+/// An agent's tools are about to work in tab `id` of chat `owner`'s
+/// browser: it's in use, and if it was asleep it loads again and the agent
+/// is told. Whether it was asleep.
+pub fn used_by_agent(id: u64, owner: &str) -> bool {
+    let Some(name) = STATE.peek().tabs.iter().find(|t| t.id == id && t.owner == owner).map(tab_name) else { return false };
+    if !wake(id) {
+        return false;
+    }
+    tell_agent(owner, format!("{name} had gone to sleep (nobody had used it for a while) and was loaded again from its address: it shows the page as it is now, scrolled to where it was, without what scripts had changed in it."));
+    true
+}
+
+/// A kept tab back as it was left, asleep: listed with its address, its
+/// page loading when it's shown or used. As tab `want` if that id is free.
+fn open_asleep(owner: &str, url: &str, want: Option<u64>) -> Option<u64> {
+    let url = normalize(url);
+    events();
+    let free = want.filter(|w| *w > 0 && *w < ENGINE_IDS && !STATE.peek().tabs.iter().any(|t| t.id == *w));
+    let id = with_host(|h| {
+        let id = free.unwrap_or(h.next);
+        h.next = h.next.max(id + 1);
+        crate::keep::set_value(crate::keep::WINDOW, "browser.next", &h.next);
+        id
+    })?;
+    STATE.write().tabs.push(Tab { id, owner: owner.to_string(), url, asleep: true, ..Default::default() });
+    Some(id)
 }
 
 fn active_view<R>(f: impl FnOnce(&WebView) -> R) -> Option<R> {
@@ -1108,6 +1351,10 @@ fn url_of(id: u64) -> Option<String> {
 
 /// Reload tab `id`, shown or not.
 pub fn reload_tab(id: u64) {
+    // (Asleep, its page loads again: that's the reload.)
+    if wake(id) {
+        return;
+    }
     #[cfg(windows)]
     if chrome() {
         to_chrome(crate::browser_cef::Cmd::Reload { id });
@@ -1256,6 +1503,8 @@ pub fn set_area(area: Option<Area>, covered: bool, holes: Vec<Hole>) {
     if !covered {
         *SNAPSHOT.write() = None;
     }
+    // (On screen now: if the tab shown sleeps, it wakes.)
+    wake_shown();
     if let Some((gen, active)) = cover {
         let tx = events();
         match active {
@@ -1327,5 +1576,24 @@ mod tests {
         assert_eq!(normalize("rust lifetimes"), "https://www.google.com/search?q=rust+lifetimes");
         assert_eq!(normalize("intranet/wiki/Home/?C=x"), "http://intranet/wiki/Home/?C=x");
         assert_eq!(normalize("intranet"), "https://www.google.com/search?q=intranet");
+    }
+
+    #[test]
+    fn only_a_loaded_tab_nobody_works_in_may_sleep() {
+        use super::{blank, can_sleep, Tab};
+        let page = Tab { id: 1, url: "https://example.com/".into(), ..Default::default() };
+        assert!(can_sleep(&page));
+        let busy = [
+            Tab { loading: true, ..page.clone() },
+            Tab { locked: true, ..page.clone() },
+            Tab { devtools: true, ..page.clone() },
+            Tab { asleep: true, ..page.clone() },
+            Tab { error: Some("-105".into()), ..page.clone() },
+            Tab { url: blank().into(), ..page.clone() },
+            Tab { url: "devtools://devtools/bundled/inspector.html".into(), ..page.clone() },
+        ];
+        for t in busy {
+            assert!(!can_sleep(&t), "{t:?}");
+        }
     }
 }

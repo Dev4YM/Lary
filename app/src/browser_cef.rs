@@ -517,6 +517,7 @@ fn run(cmd: Cmd) {
         Cmd::Close { id } => {
             if let Some(b) = pages(|p| p.remove(&id)).and_then(|x| x.browser) {
                 if let Some(h) = b.host() {
+                    *LEAVING.lock().unwrap().get_or_insert_with(HashMap::new).entry(id).or_insert(0) += 1;
                     h.close_dev_tools();
                     h.close_browser(1);
                 }
@@ -797,7 +798,34 @@ pub fn set_dark(dark: bool) {
     }
 }
 
+/// Pages Lary is closing itself (their tab closed, or went to sleep), by
+/// tab: how many of each are still on their way out. A tab that sleeps and
+/// wakes has a new page under the same number before the old one has gone,
+/// and the old one's end must not be taken for the new one's.
+static LEAVING: Mutex<Option<HashMap<u64, u32>>> = Mutex::new(None);
+
 fn closed(id: u64) {
+    let own = {
+        let mut l = LEAVING.lock().unwrap();
+        let m = l.get_or_insert_with(HashMap::new);
+        match m.get_mut(&id) {
+            Some(n) => {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(&id);
+                }
+                true
+            }
+            None => false,
+        }
+    };
+    if own {
+        // (The app may be closing meanwhile, waiting for its pages.)
+        if CLOSING.load(Ordering::Relaxed) != OPEN && pages(|p| p.len()) == 0 {
+            go_on_closing();
+        }
+        return;
+    }
     let (was, left) = pages(|p| (p.remove(&id).is_some(), p.len()));
     if CLOSING.load(Ordering::Relaxed) != OPEN {
         // The app is closing: its tabs stay kept for next time.

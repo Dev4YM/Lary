@@ -53,6 +53,8 @@ struct TabInfo {
     shown: bool,
     /// Locked for the agent: while it runs, the user can't use it.
     locked: bool,
+    /// Asleep (nobody used it for a while): its page loads again when used.
+    asleep: bool,
 }
 
 #[derive(Clone)]
@@ -343,6 +345,7 @@ impl Browser {
                 title: t["title"].as_str().unwrap_or("").to_string(),
                 shown: t["active"].as_bool().unwrap_or(false),
                 locked: t["locked"].as_bool().unwrap_or(false),
+                asleep: t["asleep"].as_bool().unwrap_or(false),
             })
             .collect();
         self.known.extend(tabs.iter().map(|t| t.id));
@@ -456,6 +459,16 @@ impl Browser {
                 }
             }
         };
+        // The tab is in use now (Lary keeps it awake); one it had put to
+        // sleep loads again first, as a new page under the same tab.
+        let woke = control::request(json!({"cmd": "wake", "id": id})).ok().and_then(|v| v["woke"].as_bool()).unwrap_or(false);
+        if woke {
+            self.sessions.remove(&id);
+            let until = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < until && self.target(id).is_none() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         let alive = match self.sessions.get(&id) {
             Some(s) => self.cdp.call_for("Runtime.evaluate", json!({"expression": "1"}), Some(s), Duration::from_secs(3)).is_ok(),
             None => false,
@@ -478,6 +491,17 @@ impl Browser {
             self.sessions.insert(id, session);
         }
         let session = self.sessions[&id].clone();
+        if woke {
+            // Its page has loaded before it's worked in.
+            let until = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < until {
+                let state = self.cdp.call_for("Runtime.evaluate", json!({"expression": "document.readyState", "returnByValue": true}), Some(&session), Duration::from_secs(3));
+                if state.ok().is_some_and(|v| v["result"]["value"].as_str() == Some("complete")) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         self.known.insert(id);
         Ok(Tab { b: self, id, session })
     }
@@ -660,12 +684,15 @@ fn run(b: &mut Browser, name: &str, a: &Value) -> Result<Value, String> {
                     if t.locked {
                         tags.push("locked: the user watches it while you run");
                     }
+                    if t.asleep {
+                        tags.push("asleep: its page loads again when you use it");
+                    }
                     let tags = if tags.is_empty() { String::new() } else { format!(" ({})", tags.join(", ")) };
                     format!("tabId {}{tags}: {} — {}", t.id, if t.title.is_empty() { "(untitled)" } else { &t.title }, t.url)
                 })
                 .collect();
             text(format!(
-                "Tabs in this chat's browser, which you and the user share. Tools without a tabId act in the one you last worked in (or the one shown). A locked tab takes no input from the user while you run (tabs_lock, tabs_unlock).\n{}",
+                "Tabs in this chat's browser, which you and the user share. Tools without a tabId act in the one you last worked in (or the one shown). A locked tab takes no input from the user while you run (tabs_lock, tabs_unlock). A tab nobody has used for a while goes to sleep: when you use it its page loads again as it is now, so lock a tab whose state you need to find as you left it (a locked tab stays awake).\n{}",
                 lines.join("\n")
             ))
         }

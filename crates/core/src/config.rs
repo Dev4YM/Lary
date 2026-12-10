@@ -446,6 +446,10 @@ pub struct Settings {
     /// Agents get Lary's browser as tools (shown live in the Browser tab).
     #[serde(default = "yes")]
     pub browser_tools: bool,
+    /// Browser tabs not shown or used for a while go to sleep: their pages
+    /// close to give their memory back, and load again when wanted.
+    #[serde(default = "yes")]
+    pub sleep_tabs: bool,
     /// A finished turn's steps fold under "Worked for …" (off: they stay open).
     #[serde(default = "yes")]
     pub fold_steps: bool,
@@ -798,6 +802,7 @@ impl Default for Settings {
             restore_window: true,
             busy_send: BusySend::Steer,
             browser_tools: true,
+            sleep_tabs: true,
             fold_steps: true,
             home_bg: HomeBackground::default(),
             wallpapers: Vec::new(),

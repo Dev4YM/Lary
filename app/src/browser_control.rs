@@ -82,7 +82,7 @@ fn answer(req: &Value) -> Value {
         "tabs" => {
             let (notes, seq) = host::agent_notes(&owner);
             json!({
-                "tabs": tabs.iter().map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "active": Some(t.id) == active, "target": target_of(t.id), "locked": t.locked})).collect::<Vec<_>>(),
+                "tabs": tabs.iter().map(|t| json!({"id": t.id, "url": t.url, "title": t.title, "active": Some(t.id) == active, "target": target_of(t.id), "locked": t.locked, "asleep": t.asleep})).collect::<Vec<_>>(),
                 // Tabs that left, and why (a tab the agent used may be one).
                 "closed": host::closed_tabs(&owner).iter().map(|c| json!({"id": c.id, "why": c.why, "ago": c.at.elapsed().as_secs()})).collect::<Vec<_>>(),
                 // What the user did with the agent's tabs.
@@ -113,6 +113,8 @@ fn answer(req: &Value) -> Value {
             host::close_tab_as(req["id"].as_u64().unwrap_or(0), "the browser tools closed it (tabs_close)");
             json!({"ok": true})
         }
+        // A tab the tools are about to work in: it's in use, and awake.
+        "wake" => json!({"woke": host::used_by_agent(req["id"].as_u64().unwrap_or(0), &owner)}),
         "activate" => {
             host::activate(req["id"].as_u64().unwrap_or(0));
             json!({"ok": true})

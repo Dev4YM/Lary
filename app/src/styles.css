@@ -2199,6 +2199,10 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .browser-tab { border: 1px solid transparent; border-bottom: 0; }
 .browser-tab:not(.on):hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
 .browser-tab.on { background: var(--pane); border-color: var(--border); color: var(--fg); }
+/* Asleep (not looked at for a while, its page closed to free its memory):
+   quieter, a moon where its globe was; it loads again when opened. */
+.browser-tab.asleep { color: var(--fg-3); }
+.browser-tab.asleep:hover { color: var(--fg-2); }
 .browser-bar { position: relative; gap: 4px; padding: 6px 8px; }
 .browser-bar .url-input { height: 30px; border-radius: var(--r-md); font-size: var(--ui-sm); }
 /* A narrow panel: the address gives up its room, never the tools beside it. */

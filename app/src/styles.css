@@ -2265,6 +2265,8 @@ button:disabled, .menu-item.disabled { cursor: not-allowed; }
 .meter-pop .grid .k { color: var(--fg-2); }
 .meter-pop .grid .v { text-align: right; color: var(--fg); font-variant-numeric: tabular-nums; }
 .meter-pop .note { font-size: var(--ui-xs); line-height: 17px; color: var(--fg-3); }
+/* Something the user should act on (two accounts that are one sign-in). */
+.meter-pop .note.warn, .us-plan .note.warn { color: var(--amber); }
 .meter-pop .foot { border-top: 1px solid var(--border); margin: 0 calc(-1 * var(--sp-4)); padding-top: var(--sp-3); }
 .meter-pop .ctx-total .big { font-size: var(--ui-xl); font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; }
 .meter-pop .ctx-total .s { color: var(--fg-3); }

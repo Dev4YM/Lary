@@ -679,6 +679,8 @@ pub fn observe_limit(agent: &AgentKind, account_id: Option<&str>, window: &str, 
     q.as_of = Some(Utc::now());
     // What it said before (none seen yet, couldn't load) is behind it now.
     q.note = None;
+    // (Two accounts answering with one plan show it as soon as both have.)
+    crate::quota::mark_same(&mut state.list);
 }
 
 pub fn severity(pct: f64) -> &'static str {
@@ -1052,6 +1054,9 @@ fn PlanCard(q: Quota, used: Option<(u64, f64, usize)>, period: &'static str) -> 
                     div { class: "n", "{q.agent.display_name()}" if let Some(p) = &q.plan { span { class: "us-badge", "{p}" } } }
                     div { class: "e", title: "{who}", "{who}" }
                 }
+            }
+            if let Some(other) = &q.same_as {
+                div { class: "note warn", "The same Claude account as “{other}”: their limits reset at the same second. One was saved with the other's token. Sign in to the right account in your browser, run claude setup-token again and replace the token in Accounts." }
             }
             if q.windows.is_empty() {
                 if let Some(n) = &q.note { div { class: "note", "{n}" } }

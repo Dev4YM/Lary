@@ -150,6 +150,11 @@ fn PlanPanel(agent: AgentKind, quota: Option<Quota>, usage: Option<Usage>, cost:
         if let Some(old) = still {
             div { class: "note", "What's running now started as “{old}” and counts there. This chat's next message runs on this account." }
         }
+        // Two names, one sign-in: this account's token was made while the
+        // browser was signed in to the other account.
+        if let Some((me, other)) = quota.as_ref().and_then(|q| q.same_as.clone().map(|o| (q.label.clone(), o))) {
+            div { class: "note warn", "“{me}” and “{other}” are the same Claude account: their limits reset at the same second. One was saved with the other's token. Sign in to the right account in your browser, run claude setup-token again and replace the token in Settings → Accounts." }
+        }
         if windows.is_empty() || quota.as_ref().is_some_and(|q| q.note.is_some()) {
             div { class: "note", "{note}" }
         } else if let Some(when) = quota.as_ref().and_then(|q| q.as_of).filter(|t| (chrono::Utc::now() - *t).num_minutes() > 10).map(|t| {

@@ -44,11 +44,14 @@ pub struct Quota {
     /// Shown when there are no windows.
     pub note: Option<String>,
     pub link: Option<&'static str>,
+    /// Another account of this agent that looks like the very same sign-in
+    /// under another name (see [`mark_same`]): its label.
+    pub same_as: Option<String>,
 }
 
 impl Quota {
     fn new(agent: AgentKind, account_id: Option<String>, label: String) -> Self {
-        Quota { agent, account_id, label, email: None, plan: None, windows: Vec::new(), as_of: None, note: None, link: None }
+        Quota { agent, account_id, label, email: None, plan: None, windows: Vec::new(), as_of: None, note: None, link: None, same_as: None }
     }
 }
 
@@ -146,10 +149,31 @@ pub fn fetch_all_asking(cfg: &Config, agents: &[AgentKind], force: bool, ask_tok
             .collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
+    let mut out = out;
+    mark_same(&mut out);
     if let Ok(mut g) = cache().lock() {
         *g = Some((Instant::now(), out.clone()));
     }
     out
+}
+
+/// Accounts that are one sign-in under two names. A subscription's week
+/// resets at a moment of its own, so two accounts of an agent whose weekly
+/// windows reset at the same second and are as full as each other are the
+/// same subscription: a setup token made while the browser was signed in
+/// to the other account (the token itself can't be asked whose it is).
+/// Each is given the other's name, to say so where its limits show: a chat
+/// set to the one uses up the other's plan.
+pub fn mark_same(list: &mut [Quota]) {
+    let week = |q: &Quota| q.windows.iter().find(|w| w.name == "Weekly" && w.detail.is_none()).and_then(|w| w.resets_at.map(|r| (r.timestamp(), w.used_pct)));
+    for i in 0..list.len() {
+        let Some((at, used)) = week(&list[i]) else {
+            list[i].same_as = None;
+            continue;
+        };
+        let other = list.iter().enumerate().find(|(j, o)| *j != i && o.agent == list[i].agent && o.account_id != list[i].account_id && week(o).is_some_and(|(a, u)| a == at && (u - used).abs() < 1.5)).map(|(_, o)| o.label.clone());
+        list[i].same_as = other;
+    }
 }
 
 /// Where an account's plan limits come from.
@@ -648,6 +672,36 @@ fn gemini(q: &mut Quota, dir: Option<&Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_accounts_that_are_one_sign_in_are_told_so() {
+        use chrono::TimeZone;
+        let at = |secs: i64| chrono::Utc.timestamp_opt(secs, 0).single();
+        let account = |label: &str, weekly: Option<(f64, i64)>| {
+            let mut q = Quota::new(AgentKind::ClaudeCode, Some(label.to_lowercase()), label.to_string());
+            if let Some((used, resets)) = weekly {
+                q.windows.push(Window { name: "Weekly".into(), used_pct: used, resets_at: at(resets), detail: None });
+            }
+            q
+        };
+        // M03's token was made while the browser was signed in as M01: both
+        // answer with M01's week. Ultra is another subscription; Premium
+        // hasn't been seen yet.
+        let mut list = vec![account("Ultra", Some((13.0, 1_797_300_000))), account("M03", Some((100.0, 1_797_400_800))), account("M01", Some((100.0, 1_797_400_800))), account("Premium", None)];
+        mark_same(&mut list);
+        let same: Vec<Option<&str>> = list.iter().map(|q| q.same_as.as_deref()).collect();
+        assert_eq!(same, [None, Some("M01"), Some("M03"), None]);
+        // The same reset hour by chance, used differently: two subscriptions.
+        let mut list = vec![account("A", Some((40.0, 1_797_400_800))), account("B", Some((85.0, 1_797_400_800)))];
+        mark_same(&mut list);
+        assert!(list.iter().all(|q| q.same_as.is_none()));
+        // Another agent's account is never the same sign-in.
+        let mut other = account("Codex one", Some((100.0, 1_797_400_800)));
+        other.agent = AgentKind::Codex;
+        let mut list = vec![account("M01", Some((100.0, 1_797_400_800))), other];
+        mark_same(&mut list);
+        assert!(list.iter().all(|q| q.same_as.is_none()));
+    }
 
     /// The windows in a real answer's headers (2026-11-20, a setup token).
     #[test]

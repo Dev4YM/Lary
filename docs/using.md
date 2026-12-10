@@ -211,6 +211,14 @@ area:
   as the account it started with (a running agent can't change its
   sign-in), the chat says so, and a message you send meanwhile waits in
   the queue and goes out as the new account once that reply is done.
+  The card's other choices work the same way while an agent is at work:
+  another model, effort, **Fast**, **Ultracode** or harness is the chat's
+  from its next turn. The reply being written keeps what it started with
+  (Lary says so once), and a message sent meanwhile waits and starts a new
+  turn on your pick, rather than being answered by the old model. Pick
+  back what the agent started with and messages go into it again. An
+  agent that had finished its reply and only kept background work going
+  is stopped for that new turn.
   Claude Code's models are listed by their real versions (Opus 5.5,
   Sonnet 5.5, …), and its **Default** row names the model the chat's
   account really gets. Codex's efforts end with **Ultra** where it offers
@@ -259,7 +267,11 @@ area:
   checkout itself), and two rings for plan usage and
   context; click them for the breakdown. The plan ring is the plan of the
   account this chat runs as, named at the top of its panel; what an agent
-  reports of its limits counts for the account it was started as. What a
+  reports of its limits counts for the account it was started as. Two
+  accounts whose limits reset at the very same second are one Claude
+  account saved under two names (a setup token made while the browser was
+  signed in to the other account: the token can't be asked whose it is);
+  their panels and Plan & Usage say so, and how to fix it. What a
   Claude Code chat's context is made of is counted when you open the
   context ring (Claude Code counts it, which doesn't use your plan) and
   kept with the chat. The panel always says what the ring says: while the

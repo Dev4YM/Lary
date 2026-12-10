@@ -220,8 +220,8 @@ struct Breakdown {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Asked {
-    /// The chat as it was when asked (its message count).
-    key: usize,
+    /// The tokens in use when it was asked: what the breakdown is of.
+    key: u64,
     loading: bool,
     result: Option<Result<Breakdown, String>>,
 }
@@ -248,8 +248,34 @@ fn breakdown(v: &Value) -> Breakdown {
 /// What chat `id`'s context was made of when last asked, kept with the chat
 /// (it shows at once, also after a restart, while a newer one is asked).
 fn kept(id: &str) -> Option<Asked> {
-    let (key, b): (usize, Breakdown) = crate::keep::value(id, "context")?;
+    let (key, b): (u64, Breakdown) = crate::keep::value(id, "context")?;
     Some(Asked { key, loading: false, result: Some(Ok(b)) })
+}
+
+/// A breakdown counted earlier, in line with what's in use now (`used` of
+/// `max`: the very numbers the ring shows). What came since it was counted
+/// is a part of its own, and the free space is what's left. `None` when
+/// the context has shrunk since (it was compacted): what was counted is no
+/// longer what's there.
+fn fit(mut b: Breakdown, used: u64, max: u64) -> Option<Breakdown> {
+    let max = if max > 0 { max } else { b.max };
+    // (Within a hundredth of the window it's the same count.)
+    let near = max / 100;
+    if used + near < b.total {
+        return None;
+    }
+    let since = used.saturating_sub(b.total);
+    b.parts.retain(|p| p.kind != "free");
+    if since > near {
+        b.parts.push(Part { id: "since_counted".into(), name: "Since it was counted".into(), tokens: since, kind: "used".into() });
+    }
+    let held: u64 = b.parts.iter().filter(|p| p.kind != "deferred").map(|p| p.tokens).sum();
+    if max > held {
+        b.parts.push(Part { id: "free_space".into(), name: "Free space".into(), tokens: max - held, kind: "free".into() });
+    }
+    b.total = used;
+    b.max = max;
+    Some(b)
 }
 
 /// Ask Claude Code what chat `id`'s context is made of, unless already asked
@@ -296,6 +322,8 @@ fn color(id: &str, i: usize) -> String {
         "messages" | "in_use" => "#2563eb".into(),
         "autocompact_buffer" => "repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg-3) 55%, transparent) 0 2px, color-mix(in srgb, var(--fg-3) 18%, transparent) 2px 5px)".into(),
         "free_space" => "color-mix(in srgb, var(--fg-3) 16%, transparent)".into(),
+        // (A plain colour: one made with color-mix() doesn't reach the bar.)
+        "since_counted" => "#8b8f98".into(),
         _ => ["#0d9488", "#ea580c", "#4f46e5", "#65a30d", "#be185d"][i % 5].into(),
     }
 }
@@ -327,9 +355,14 @@ pub fn ContextRing(session_id: String, agent: AgentKind, context: Option<(u64, O
     // Writing, that is: a chat resting on background work (its answer given)
     // can be asked, or a long subagent would keep it from ever being.
     let busy = app.is_active(&session_id) && !app.idle.read().contains(&session_id);
-    use_effect(use_reactive!(|is_open, messages, busy| {
-        if claude && is_open && !busy && messages > 0 {
-            ask(app, sid.clone(), messages);
+    // Counted again whenever the panel is open, the agent isn't writing and
+    // what's in use isn't what was counted: on opening, when a reply ends
+    // while it's open. (It was asked once per message, and a reply that
+    // grew the context without adding a message never refreshed it.)
+    let in_use = context.map(|c| c.0).unwrap_or(0);
+    use_effect(use_reactive!(|is_open, in_use, busy, messages| {
+        if claude && is_open && !busy && messages > 0 && in_use > 0 {
+            ask(app, sid.clone(), in_use);
         }
     }));
     let Some((used, window)) = context else { return rsx! {} };
@@ -370,6 +403,9 @@ fn ContextPanel(session_id: String, agent: AgentKind, used: u64, window: Option<
         Breakdown { total: used, max, parts }
     };
     let max = window.unwrap_or(0);
+    // Counted with less in use than now (a reply went on since): it's
+    // counted again when the agent pauses.
+    let behind = asked.as_ref().is_some_and(|a| !a.loading && a.result.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|b| used > b.total + b.max.max(max) / 100)));
     let (b, note) = match asked.and_then(|a| a.result) {
         // (Always the ring's own numbers: see `fit`.)
         Some(Ok(b)) if b.max > 0 => match fit(b, used, max) {
@@ -431,12 +467,48 @@ fn ContextPanel(session_id: String, agent: AgentKind, used: u64, window: Option<
                             span { class: "dot", style: if deferred { "background: transparent; box-shadow: inset 0 0 0 1.5px {color(&p.id, i)};".to_string() } else { format!("background: {};", color(&p.id, i)) } }
                             span { class: "nm", "{p.name}" }
                             span { class: "v", "{fmt_tokens(p.tokens)}" }
-                            span { class: "p", if deferred { "—" } else { "{share(p.tokens):.1}%" } }
+                            span { class: "p", if deferred || b.max == 0 { "—" } else { "{share(p.tokens):.1}%" } }
                         }
                     }
                 }
             }
         }
         if let Some(n) = note { div { class: "note", "{n}" } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit, Breakdown, Part};
+
+    fn part(id: &str, tokens: u64, kind: &str) -> Part {
+        Part { id: id.into(), name: id.into(), tokens, kind: kind.into() }
+    }
+
+    fn counted() -> Breakdown {
+        // 60k in use of 200k: prompt, tools, messages; a buffer kept free, the rest free.
+        Breakdown { total: 60_000, max: 200_000, parts: vec![part("system_prompt", 5_000, "used"), part("system_tools", 15_000, "used"), part("messages", 40_000, "used"), part("autocompact_buffer", 30_000, "buffer"), part("free_space", 110_000, "free"), part("mcp_tools_deferred", 9_000, "deferred")] }
+    }
+
+    #[test]
+    fn the_panel_says_what_the_ring_says() {
+        let sum = |b: &Breakdown| b.parts.iter().filter(|p| p.kind != "deferred").map(|p| p.tokens).sum::<u64>();
+        // Counted with as much in use as now: as counted.
+        let b = fit(counted(), 60_400, 200_000).unwrap();
+        assert_eq!((b.total, b.max, sum(&b)), (60_400, 200_000, 200_000));
+        assert!(!b.parts.iter().any(|p| p.id == "since_counted"));
+        // A reply went on since: what came since is a part of its own, out of the free space.
+        let b = fit(counted(), 95_000, 200_000).unwrap();
+        assert_eq!((b.total, b.max, sum(&b)), (95_000, 200_000, 200_000));
+        assert_eq!(b.parts.iter().find(|p| p.id == "since_counted").map(|p| p.tokens), Some(35_000));
+        assert_eq!(b.parts.iter().find(|p| p.id == "free_space").map(|p| p.tokens), Some(75_000));
+        // Compacted since: what was counted isn't what's there any more.
+        assert!(fit(counted(), 20_000, 200_000).is_none());
+        // The window as the ring knows it, where it differs.
+        let b = fit(counted(), 60_000, 1_000_000).unwrap();
+        assert_eq!((b.max, sum(&b)), (1_000_000, 1_000_000));
+        // Fuller than the window says (the buffer eaten into): nothing free, nothing negative.
+        let b = fit(counted(), 199_000, 200_000).unwrap();
+        assert!(!b.parts.iter().any(|p| p.id == "free_space"));
     }
 }
